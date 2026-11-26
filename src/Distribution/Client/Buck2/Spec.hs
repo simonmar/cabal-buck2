@@ -107,16 +107,16 @@ data SpecComponent = SpecComponent
   , scAsmSources :: [FilePath]
   , scAsmOptions :: [String]
   , scIncludeDirs :: [FilePath]
-  , scInstallIncludes :: [(FilePath, InstallInclude)]
-  -- ^ Of a library: the headers that its package makes available to what
-  -- is compiled against it (Cabal's @install-includes@). Each is a path in
-  -- the package's include directory, with where the header is. Where it is
-  -- is found by "Distribution.Client.Buck2.Write".
   , scExposed :: Bool
   -- ^ Of a library: whether its package is exposed (Cabal's @exposed@).
   , scIncludes :: [FilePath]
   -- ^ The headers that what is compiled against the library includes
   -- (Cabal's @includes@).
+  , scInstallIncludes :: [(FilePath, InstallInclude)]
+  -- ^ Of a library: the headers that its package makes available to what
+  -- is compiled against it (Cabal's @install-includes@). Each is a path in
+  -- the package's include directory, with where the header is. Where it is
+  -- is found by "Distribution.Client.Buck2.Write".
   , scHscOptions :: [String]
   -- ^ Defines for the C compiler of @hsc2hs@, which say what the code is
   -- compiled for (GHC does this itself for Haskell code).
@@ -148,10 +148,11 @@ data Src = SrcFile FilePath | SrcAutogen String | SrcProvided
 data InstallInclude
   = -- | A file of the package, relative to its directory.
     IncludeInPackage FilePath
-  | -- | Not a file of the package. It is presumably one of the headers that
-    -- the package's @configure@ script generated (see
-    -- 'scGeneratedIncludeDirs').
-    IncludeNotInPackage
+  | -- | One of the headers that the package's @configure@ script generated
+    -- ('scGeneratedHeaders').
+    IncludeGenerated
+  | -- | Neither: the build has to provide it.
+    IncludeProvided
 
 -- | A library a component depends on.
 data SpecDep = SpecDep

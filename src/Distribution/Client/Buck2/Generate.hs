@@ -73,7 +73,6 @@ import Distribution.PackageDescription
   , hcOptions
   , hsSourceDirs
   , includeDirs
-  , installIncludes
   , libExposed
   , includes
   , autogenIncludes
@@ -595,7 +594,7 @@ specComponent localIndex externalBuildTools kind name bi =
     , scCxxOptions = cxxOptions bi
     , scIncludeDirs = map getSymbolicPath (includeDirs bi)
     , scIncludes = map getSymbolicPath (includes bi)
-    , scInstallIncludes = [(getSymbolicPath h, IncludeNotInPackage) | kind == Library, h <- installIncludes bi]
+    , scInstallIncludes = [(getSymbolicPath h, IncludeProvided) | kind == Library, h <- installIncludes bi]
     , scExposed = True
     , scHscOptions = []
     , scGeneratedHeaderDirs = []
