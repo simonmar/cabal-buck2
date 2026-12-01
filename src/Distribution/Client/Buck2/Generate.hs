@@ -32,6 +32,7 @@ import System.FilePath (isRelative, makeRelative, normalise, replaceExtension, (
 import Data.Either (fromLeft)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
+import qualified Data.Text as T
 
 import qualified Distribution.Compat.NonEmptySet as NES
 import Distribution.Compiler (CompilerFlavor (GHC))
@@ -519,13 +520,13 @@ specComponent localIndex externalBuildTools kind name bi =
     , scSrcs = []
     , scBootSrcs = []
     , scTestArgs = []
-    , scGhcOptions = hcOptions GHC bi
-    , scCppOptions = cppOptions bi
+    , scGhcOptions = map T.unpack (hcOptions GHC bi)
+    , scCppOptions = map T.unpack (cppOptions bi)
     , -- As Cabal does, rather than GHC's own default (GHC2021).
       scLanguage = Just (prettyShow (fromMaybe Haskell98 (defaultLanguage bi)))
     , scExtensions = map prettyShow (usedExtensions bi)
-    , scExtraLibraries = extraLibs bi
-    , scLdOptions = ldOptions bi
+    , scExtraLibraries = map T.unpack (extraLibs bi)
+    , scLdOptions = map T.unpack (ldOptions bi)
     , scExtraLibDirs = map getSymbolicPath (extraLibDirs bi)
     , scDeps = map specDep (libraryDeps bi)
     , scReexports = []
@@ -543,9 +544,9 @@ specComponent localIndex externalBuildTools kind name bi =
     , scCxxSources = map getSymbolicPath (cxxSources bi)
     , scCmmSources = map getSymbolicPath (cmmSources bi)
     , scAsmSources = map getSymbolicPath (asmSources bi)
-    , scAsmOptions = asmOptions bi
-    , scCcOptions = ccOptions bi
-    , scCxxOptions = cxxOptions bi
+    , scAsmOptions = map T.unpack (asmOptions bi)
+    , scCcOptions = map T.unpack (ccOptions bi)
+    , scCxxOptions = map T.unpack (cxxOptions bi)
     , scIncludeDirs = map getSymbolicPath (includeDirs bi)
     , scInstallIncludes = [(getSymbolicPath h, IncludeNotInPackage) | kind == Library, h <- installIncludes bi]
     , scExposed = True
@@ -618,7 +619,7 @@ buck2Fields kind bi = do
     spliceField = "x-buck2-splice-depends"
     -- The items that a field lists, or Nothing if the component doesn't
     -- have the field.
-    field name item = case [value | (key, value) <- customFieldsBI bi, map toLower key == name] of
+    field name item = case [T.unpack value | (key, value) <- customFieldsBI bi, map toLower (T.unpack key) == name] of
       [] -> Right Nothing
       values -> Just . concat <$> traverse (traverse (parsed name item) . items) values
     items = filter (not . null) . map (dropWhile isSpace . dropWhileEnd isSpace) . splitOnCommas

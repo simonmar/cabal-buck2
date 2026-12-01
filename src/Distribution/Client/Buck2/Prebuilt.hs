@@ -38,6 +38,7 @@ import qualified Data.ByteString.Char8 as BS8
 import Data.List (stripPrefix)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
+import qualified Data.Text as T
 
 import System.Directory
   ( createDirectoryIfMissing
@@ -94,11 +95,10 @@ import Distribution.Simple.Program.Types (programPath)
 import Distribution.Simple.Utils (die', notice, ordNub, warn)
 import Distribution.System (OS (..), Platform (..))
 import Distribution.Utils.MD5 (md5, showMD5)
+import qualified Distribution.Types.InstalledPackageInfo as IPI
 import Distribution.Types.InstalledPackageInfo
   ( InstalledPackageInfo
       ( depends
-      , extraLibraries
-      , hsLibraries
       , includeDirs
       , libraryDirs
       , libraryDynDirs
@@ -737,3 +737,9 @@ writeToolsFile targetDir ghcVersionStr fingerprint ccPrint ghcDynamic toolPaths 
          ]
   where
     starlarkMaybe = maybe "None" show
+
+hsLibraries :: InstalledPackageInfo -> [String]
+hsLibraries = map T.unpack . IPI.hsLibraries
+
+extraLibraries :: InstalledPackageInfo -> [String]
+extraLibraries = map T.unpack . IPI.extraLibraries

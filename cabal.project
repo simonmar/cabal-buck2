@@ -1,4 +1,15 @@
 packages: .
 
-program-options
+-- Build against the cabal checkout next to this one, which has the
+-- cabal-install changes that cabal-buck2 needs and that aren't released
+-- yet. The checkout should be on its buck2-integration branch.
+packages:
+    ../cabal/Cabal
+    ../cabal/Cabal-syntax
+    ../cabal/Cabal-hooks
+    ../cabal/hooks-exe
+    ../cabal/cabal-install
+    ../cabal/cabal-install-solver
+
+package cabal-buck2
     ghc-options: -Werror

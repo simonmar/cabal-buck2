@@ -20,7 +20,7 @@ import Control.Concurrent.STM
 
 import Distribution.Client.JobControl (newLock)
 import Distribution.Client.Setup (filterConfigureFlags)
-import Distribution.Client.SetupWrapper (InLibraryArgs (..), InLibraryLBI (..), SetupRunnerArgs (..), setupWrapper)
+import Distribution.Client.SetupWrapper (InLibraryArgs (..), SetupRunnerArgs (..), setupWrapper)
 import Distribution.Client.DistDirLayout
   ( DistDirLayout (distBuildDirectory)
   )
@@ -227,8 +227,8 @@ configureWithHooks verbosity distDirLayout plan shared ipi elab pkgDir cfg = do
       (const [])
       (InLibraryArgs (InLibraryConfigureArgs shared (ReadyPackage elab) ipiVar))
   case res of
-    InLibraryLBI lbi -> return lbi
-    NotInLibraryNoLBI ->
+    Just lbi -> return lbi
+    Nothing ->
       die' verbosity $
         "cabal buck2: the Cabal library of "
           ++ prettyShow (packageId elab)

@@ -12,7 +12,7 @@ import qualified Data.Map as Map
 import qualified Data.Set as Set
 
 import qualified Distribution.Client.CmdBuild as CmdBuild
-import Distribution.Client.CmdErrorMessages (renderCannotPruneDependencies, reportTargetProblems)
+import Distribution.Client.CmdErrorMessages (reportTargetProblems)
 import qualified Distribution.Client.InstallPlan as InstallPlan
 import Distribution.Client.ProjectConfig (projectConfigWithBuilderRepoContext)
 import Distribution.Client.ProjectOrchestration
@@ -21,11 +21,10 @@ import Distribution.Client.ProjectPlanning hiding
   ( pruneInstallPlanToTargets -- we want the one from 'ProjectOrchestration'.
   )
 
-import Distribution.Simple.Utils (dieWithException, notice)
+import Distribution.Simple.Utils (notice)
 
 import Distribution.Client.Buck2.LocalPackages (DependencyMode, builtLocalElabs, isBuiltLocally, planElab, setupDependencyUnits)
 import Distribution.Client.Buck2.Unpack (unpackInplaceSources)
-import Distribution.Client.Errors (CabalInstallException (ReportCannotPruneDependencies))
 
 -- | Build every dependency of the selected targets, excluding packages
 -- that are forced to build locally (see 'isBuiltLocally').
@@ -52,10 +51,7 @@ buildDependencies verbosity mode baseCtx targetSelectors = do
                 , isBuiltLocally mode elab
                 , elabUnitId elab `Set.notMember` setupUnits
                 ]
-      elaboratedPlan'' <-
-        either (dieWithException verbosity . ReportCannotPruneDependencies . renderCannotPruneDependencies) return $
-          pruneInstallPlanToDependencies excluded elaboratedPlan'
-      return (elaboratedPlan'', targets)
+      return (pruneInstallPlanToDependencies excluded elaboratedPlan', targets)
 
   notice verbosity "cabal buck2: building dependencies"
   printPlan verbosity baseCtx buildCtx

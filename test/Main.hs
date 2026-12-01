@@ -10,6 +10,7 @@ import Data.Maybe (fromMaybe)
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.Map as Map
 import qualified Data.Set as Set
+import qualified Data.Text as T
 import System.Directory
   ( copyFile
   , createDirectoryIfMissing
@@ -1000,7 +1001,7 @@ linkerFlagsTest = do
   let withLibs =
         emptyInstalledPackageInfo
           { libraryDirs = ["/nix/store/aaa-hmatrix-0.20.2/lib/x86_64-linux-ghc-9.6.7/hmatrix-0.20.2-X", "/nix/store/bbb-openblas-0.3.33/lib", "/nix/store/bbb-openblas-0.3.33/lib"]
-          , extraLibraries = ["openblas"]
+          , extraLibraries = [T.pack "openblas"]
           }
       withoutLibs = emptyInstalledPackageInfo{libraryDirs = ["/nix/store/ccc-text-2.1.4/lib"]}
       check what expected actual =
