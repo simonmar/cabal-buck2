@@ -12,6 +12,7 @@ module Distribution.Client.Buck2.Plan
   , Unit (..)
   , UnitStyle (..)
   , readPlan
+  , readPlanUnits
   , lookupUnit
   , planGlobalDb
   , planStoreDb
@@ -29,6 +30,7 @@ import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.Aeson.Types as Aeson
 import qualified Data.Map as Map
+import qualified Data.Set as Set
 
 import Distribution.Compiler (AbiTag (..), CompilerId)
 import Distribution.Package (PackageId, PackageIdentifier (..), mkPackageName)
@@ -102,6 +104,18 @@ readPlan :: Verbosity -> FilePath -> IO Plan
 readPlan verbosity file =
   either (\err -> die' verbosity ("cabal buck2: can't read " ++ file ++ ": " ++ err)) return
     =<< Aeson.eitherDecodeFileStrict' file
+
+-- | The units of the plan that the most recent cabal command needed, from
+-- the @plan-targets.json@ that cabal writes next to @plan.json@. These are
+-- its targets and every unit that they need. @plan.json@ itself has every
+-- unit of the project's plan, whatever the command's targets were.
+readPlanUnits :: Verbosity -> FilePath -> IO (Set UnitId)
+readPlanUnits verbosity file = do
+  decoded <- Aeson.eitherDecodeFileStrict' file
+  either (\err -> die' verbosity ("cabal buck2: can't read " ++ file ++ ": " ++ err)) return $
+    Aeson.parseEither units =<< decoded
+  where
+    units = Aeson.withObject "plan-targets.json" $ \o -> Set.fromList . map mkUnitId <$> o .: "units"
 
 lookupUnit :: Plan -> UnitId -> Maybe Unit
 lookupUnit plan uid = Map.lookup uid (planUnitIndex plan)

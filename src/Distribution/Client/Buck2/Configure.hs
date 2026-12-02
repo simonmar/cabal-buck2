@@ -50,7 +50,7 @@ import qualified Distribution.Compat.Graph as Graph
 
 import Distribution.Compiler (PerCompilerFlavor (..))
 import Distribution.ModuleName (ModuleName)
-import Distribution.Package (PackageName, installedUnitId, packageId, packageName)
+import Distribution.Package (PackageName, packageId, packageName)
 import Distribution.PackageDescription (PackageDescription)
 import qualified Distribution.PackageDescription as PD
 import Distribution.Simple.Compiler (unknownCompilerInfo)
@@ -105,11 +105,7 @@ type ConfiguredComponents = Map (PackageName, ComponentName) ConfiguredComponent
 
 -- | What 'configureProject' did.
 data ConfiguredProject = ConfiguredProject
-  { cpConfiguredUnits :: Set UnitId
-  -- ^ The units that were configured, or built if they are in the store.
-  -- @plan.json@ has every unit of the plan, including those that the
-  -- targets don't need, such as a benchmark that isn't enabled.
-  , cpCustomPackages :: Set PackageId
+  { cpCustomPackages :: Set PackageId
   -- ^ The packages that keep @build-type: Custom@, so that they are
   -- configured by their own @Setup.hs@.
   , cpCustomSetups :: Set PackageId
@@ -157,8 +153,7 @@ configureProject verbosity customSetup baseCtx0 targetSelectors = do
   let pkgs = InstallPlan.toList (elaboratedPlanToExecute buildCtx)
   return
     ConfiguredProject
-      { cpConfiguredUnits = Set.fromList (map installedUnitId pkgs)
-      , cpCustomPackages =
+      { cpCustomPackages =
           Set.fromList
             [ packageId elab
             | Just elab <- map configuredElab pkgs

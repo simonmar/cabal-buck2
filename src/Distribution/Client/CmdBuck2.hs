@@ -83,7 +83,7 @@ import Distribution.Client.Buck2.LocalPackages
   , localToolTargets
   , wantedBuildTools
   )
-import Distribution.Client.Buck2.Plan (readPlan)
+import Distribution.Client.Buck2.Plan (readPlan, readPlanUnits)
 import Distribution.Client.Buck2.Prebuilt (generatePrebuilt)
 import Distribution.Client.Buck2.Setup
   ( ensureBuck2Dir
@@ -169,7 +169,8 @@ buck2Action flags extraArgs globalFlags = do
           baseCtx
           targetSelectors
       plan <- readPlan verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan.json")
-      let built = builtLocalUnits mode (cpConfiguredUnits configuredProject) plan
+      planUnits <- readPlanUnits verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan-targets.json")
+      let built = builtLocalUnits mode planUnits plan
       (descriptions, configured) <- readConfiguredPackages verbosity plan (cpCustomPackages configuredProject) built
 
       ensureBuckconfigAndPackage verbosity projectRoot
