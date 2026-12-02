@@ -15,6 +15,9 @@
 --  * @third-party/haskell/build-tools@: contains symlinks to all the build
 --    tools this project depends on
 --
+--  * @third-party/haskell/confs@: the registration (@.conf@ file) of each
+--    external package, from which its rule makes a package db of its own
+--
 --  * @third-party/haskell/BUCK@: all the @haskell_prebuilt_library()@ rules
 --    for every external package that this project depends on. These
 --    are either GHC built-in packages in @ghc-<version>@ or Cabal store
@@ -25,6 +28,7 @@
 module Distribution.Client.Buck2.Prebuilt
   ( generatePrebuilt
   , RepoPaths (..)
+  , expandPkgroot
   , externalDirs
   , prebuiltLinkerFlags
   , toRepoRelative
@@ -99,6 +103,7 @@ import Distribution.Types.InstalledPackageInfo
       ( depends
       , extraLibraries
       , hsLibraries
+      , importDirs
       , includeDirs
       , libraryDirs
       , libraryDynDirs
@@ -190,7 +195,6 @@ generatePrebuilt verbosity projectRoot cabalDirLayout shared depsPlan neededUnit
           { rpGhcVersion = ghcVersionStr
           , rpGlobalRootAbs = globalRootAbs
           , rpStoreRootAbs = storeRootAbs
-          , rpStoreDbRel = makeRelative storeRootAbs storeDB
           , rpDllExtension = dllExtension (pkgConfigPlatform shared)
           , rpPicByDefault = case pkgConfigPlatform shared of
               Platform _ OSX -> True
@@ -238,7 +242,7 @@ generatePrebuilt verbosity projectRoot cabalDirLayout shared depsPlan neededUnit
   -- Where GHC's package db isn't next to its libraries (a Nix @ghcWithPackages@,
   -- say, in which every package is in a store path of its own), they are
   -- reached through a symlink for each directory.
-  let external = externalDirs paths (map (takeDirectory . snd) (concatMap libraryFiles packages))
+  let external = externalDirs paths (map (takeDirectory . snd) (concatMap libraryFiles packages) ++ concatMap (importDirs . rpInfo) packages)
       paths' = paths{rpExternal = Map.fromList external}
   removeStaleExternal (targetDir </> externalDirName)
   unless (null external) $ do
@@ -256,6 +260,7 @@ generatePrebuilt verbosity projectRoot cabalDirLayout shared depsPlan neededUnit
           ++ unwords (libraryDirs (rpInfo p) ++ libraryDynDirs (rpInfo p))
           ++ "): linking against it will fail"
 
+  writeConfs (targetDir </> confsDirName) packages
   notice verbosity "cabal buck2: generating third-party/haskell/BUCK"
   writeBuckFile targetDir paths' packages buildToolPaths localTools
 
@@ -275,8 +280,6 @@ data RepoPaths = RepoPaths
   { rpGhcVersion :: String
   , rpGlobalRootAbs :: FilePath
   , rpStoreRootAbs :: FilePath
-  , rpStoreDbRel :: FilePath
-  -- ^ The store's package db, relative to 'rpStoreRootAbs'.
   , rpDllExtension :: String
   -- ^ The extension of a shared library, without the dot: @so@, or @dylib@ on macos.
   , rpPicByDefault :: Bool
@@ -303,6 +306,8 @@ data ResolvedPackage = ResolvedPackage
   { rpInfo :: InstalledPackageInfo
   , rpUnitId :: UnitId
   , rpDbKind :: PkgDbKind
+  , rpConf :: BS.ByteString
+  -- ^ The package's @.conf@ file, with absolute paths (see 'expandPkgroot').
   , rpStaticLibs :: [FilePath]
   -- ^ Absolute paths, like 'rpProfiledLibs' and 'rpSharedLibs'.
   , rpProfiledLibs :: [FilePath]
@@ -355,8 +360,18 @@ readPackage verbosity paths storeDB uid = do
           -- level above the .conf file's own db directory, e.g.
           -- ".../lib" for a ".../lib/package.conf.d/<uid>.conf" file) -
           -- not the db directory itself.
-          let ipi = mungePkgroot (takeDirectory (takeDirectory path)) ipi0
+          let pkgroot = takeDirectory (takeDirectory path)
+              ipi = mungePkgroot pkgroot ipi0
               isRts = prettyShow (packageName ipi) == "rts"
+          -- A path in a .conf file ends at whitespace unless it is quoted, and
+          -- 'expandPkgroot' substitutes the text as it is.
+          when (any isSpace pkgroot && BS8.pack "${pkgroot" `BS.isInfixOf` contents) $
+            die' verbosity $
+              "cabal buck2: the package db of "
+                ++ unUnitId uid
+                ++ " is under "
+                ++ pkgroot
+                ++ ", whose path contains whitespace, which cabal buck2 can't yet write into its copy of the package's .conf file"
           staticLibs <- findLibs paths (libraryDirs ipi) ["lib" ++ stem <.> "a" | stem <- hsLibraries ipi]
           -- GHC doesn't build profiled RTS libraries the normal way - see
           -- gen-haskell-prebuilt.py's own note on this, which this
@@ -383,7 +398,7 @@ readPackage verbosity paths storeDB uid = do
             if isRts
               then findWaySharedLibs paths ipi
               else return []
-          return $ Just (ResolvedPackage ipi uid dbKind staticLibs profiledLibs sharedLibs runtimeSharedLibs)
+          return $ Just (ResolvedPackage ipi uid dbKind (expandPkgroot pkgroot contents) staticLibs profiledLibs sharedLibs runtimeSharedLibs)
 
 -- | Resolve each candidate filename against @dirs@ in turn, keeping only
 -- the ones that actually exist on disk (unlike gen-haskell-prebuilt.py's
@@ -443,7 +458,8 @@ findWaySharedLibs paths ipi = do
 mungePkgroot :: FilePath -> InstalledPackageInfo -> InstalledPackageInfo
 mungePkgroot pkgroot ipi =
   ipi
-    { libraryDirs = map munge (libraryDirs ipi)
+    { importDirs = map munge (importDirs ipi)
+    , libraryDirs = map munge (libraryDirs ipi)
     , libraryDynDirs = map munge (libraryDynDirs ipi)
     , includeDirs = map munge (includeDirs ipi)
     }
@@ -454,6 +470,32 @@ mungePkgroot pkgroot ipi =
         Just [sep] | isPathSeparator sep -> Just (pkgroot </> joinPath rest)
         _ -> Nothing
       _ -> Nothing
+
+-- | A @.conf@ file's text with @${pkgroot}@ (and @${pkgrooturl}@) replaced by
+-- the absolute path of the directory that its package db is in. Each
+-- package's copy of its @.conf@ file is in a package db of its own, so it
+-- can't give paths relative to that.
+expandPkgroot :: FilePath -> BS.ByteString -> BS.ByteString
+expandPkgroot pkgroot = replaceAll (BS8.pack "${pkgrooturl}") (BS8.pack ("file://" ++ pkgroot)) . replaceAll (BS8.pack "${pkgroot}") (BS8.pack pkgroot)
+  where
+    replaceAll needle with = go
+      where
+        go s = case BS.breakSubstring needle s of
+          (before, rest)
+            | BS.null rest -> before
+            | otherwise -> before <> with <> go (BS.drop (BS.length needle) rest)
+
+-- | The directory of the packages' @.conf@ files.
+confsDirName :: FilePath
+confsDirName = "confs"
+
+-- | Write each package's @.conf@ file to @dir@, removing what was there.
+writeConfs :: FilePath -> [ResolvedPackage] -> IO ()
+writeConfs dir packages = do
+  exists <- doesPathExist dir
+  when exists $ removeDirectoryRecursive dir
+  createDirectoryIfMissing True dir
+  for_ packages $ \p -> BS.writeFile (dir </> unUnitId (rpUnitId p) <.> "conf") (rpConf p)
 
 -- | @${pkgroot}@ substitution routinely produces a @.../package.conf.d/
 -- ../lib/...@ path (since @${pkgroot}@ is the db directory, and the real
@@ -541,7 +583,7 @@ prebuiltCall paths uidToTarget p =
     ( [ ("name", str (targetName p))
       , ("version", str (prettyShow (packageVersion (rpInfo p))))
       , ("id", str (unUnitId (rpUnitId p)))
-      , ("db", str (if rpDbKind p == GlobalDb then globalDbRel else "cabal-store" </> rpStoreDbRel paths))
+      , ("conf", str (confsDirName </> unUnitId (rpUnitId p) <.> "conf"))
       , ("static_libs", strList (rel (rpStaticLibs p)))
       ]
         ++ [("pic_static_libs", strList (rel (rpStaticLibs p))) | rpPicByDefault paths]
@@ -549,6 +591,7 @@ prebuiltCall paths uidToTarget p =
         ++ [("pic_profiled_static_libs", strList profiled) | not (null profiled)]
         ++ [("shared_libs", VDict [(soname, str sopath) | (soname, abs') <- rpSharedLibs p, Just sopath <- [toRepoRelative paths abs']])]
         ++ [("runtime_shared_libs", VDict runtime) | not (null runtime)]
+        ++ [("import_dirs", strList importDirs') | not (null importDirs')]
         ++ [("cxx_header_dirs", strList headerDirs) | not (null headerDirs)]
         ++ [("exported_linker_flags", strList extraLinkerFlags) | not (null extraLinkerFlags)]
         ++ [("deps", strList depTargets) | not (null depTargets)]
@@ -559,8 +602,8 @@ prebuiltCall paths uidToTarget p =
     rel = mapMaybe (toRepoRelative paths)
     runtime = [(soname, str sopath) | (soname, abs') <- rpRuntimeSharedLibs p, Just sopath <- [toRepoRelative paths abs']]
     profiled = rel (rpProfiledLibs p)
-    globalDbRel = ("ghc-" ++ rpGhcVersion paths) </> "package.conf.d"
     headerDirs = mapMaybe (toRepoRelative paths) (includeDirs info)
+    importDirs' = mapMaybe (toRepoRelative paths) (importDirs info)
     extraLinkerFlags = prebuiltLinkerFlags info
     depTargets = ordNub [":" ++ t | d <- depends info, Just t <- [Map.lookup d uidToTarget]]
 
