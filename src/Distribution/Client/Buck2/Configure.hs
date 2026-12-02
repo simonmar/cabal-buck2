@@ -104,11 +104,8 @@ data ConfiguredReexport = ConfiguredReexport
 type ConfiguredComponents = Map (PackageName, ComponentName) ConfiguredComponent
 
 -- | What 'configureProject' did.
-data ConfiguredProject = ConfiguredProject
-  { cpCustomPackages :: Set PackageId
-  -- ^ The packages that keep @build-type: Custom@, so that they are
-  -- configured by their own @Setup.hs@.
-  , cpCustomSetups :: Set PackageId
+newtype ConfiguredProject = ConfiguredProject
+  { cpCustomSetups :: Set PackageId
   -- ^ The packages that @--enable-custom-setup@ changed the build type of.
   }
 
@@ -150,21 +147,7 @@ configureProject verbosity customSetup baseCtx0 targetSelectors = do
   printPlan verbosity baseCtx buildCtx
   buildOutcomes <- runProjectBuildPhase verbosity baseCtx buildCtx
   runProjectPostBuildPhase verbosity baseCtx buildCtx buildOutcomes
-  let pkgs = InstallPlan.toList (elaboratedPlanToExecute buildCtx)
-  return
-    ConfiguredProject
-      { cpCustomPackages =
-          Set.fromList
-            [ packageId elab
-            | Just elab <- map configuredElab pkgs
-            , PD.buildType (elabPkgDescription elab) == PD.Custom
-            ]
-      , cpCustomSetups = translated
-      }
-  where
-    configuredElab (InstallPlan.Configured elab) = Just elab
-    configuredElab (InstallPlan.Installed elab) = Just elab
-    configuredElab InstallPlan.PreExisting{} = Nothing
+  return ConfiguredProject{cpCustomSetups = translated}
 
 -- | Turn on @--enable-build-info@ for every package, and give the packages
 -- that are built in place the prefix @/cabal-buck2@, unless the user gave
@@ -255,17 +238,25 @@ readConfiguredPackages
   :: Verbosity
   -> Plan
   -> Set PackageId
-  -- ^ The packages that keep @build-type: Custom@.
+  -- ^ The packages that @--enable-custom-setup@ changed the build type of.
   -> [Unit]
   -> IO (Map PackageId PackageDescription, ConfiguredComponents)
-readConfiguredPackages verbosity plan customPackages units = do
+readConfiguredPackages verbosity plan customSetups units = do
   pkgs <- traverse readPackage (Map.toList byPackage)
   return (Map.fromList [(pkgId, desc) | (pkgId, desc, _) <- pkgs], Map.fromList (concat [comps | (_, _, comps) <- pkgs]))
   where
     byPackage = Map.fromListWith (flip (++)) [(unitPackageId unit, [unit]) | unit <- units]
 
+    -- plan.json is written before 'translateCustomSetups' changes the
+    -- build type of a package, so it still says @Custom@ for the packages
+    -- that @--enable-custom-setup@ translated. Only the others are
+    -- configured by their own @Setup.hs@, which may not write
+    -- @build-info.json@.
+    keepsCustom pkgId pkgUnits =
+      any ((== Just PD.Custom) . unitBuildType) pkgUnits && pkgId `Set.notMember` customSetups
+
     readPackage (pkgId, pkgUnits)
-      | pkgId `Set.member` customPackages =
+      | keepsCustom pkgId pkgUnits =
           return
             ( pkgId
             , packageDescription pkgId PD.Custom (concatMap unitComponents pkgUnits) []

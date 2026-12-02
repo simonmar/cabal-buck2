@@ -171,7 +171,7 @@ buck2Action flags extraArgs globalFlags = do
       plan <- readPlan verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan.json")
       planUnits <- readPlanUnits verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan-targets.json")
       let built = builtLocalUnits mode planUnits plan
-      (descriptions, configured) <- readConfiguredPackages verbosity plan (cpCustomPackages configuredProject) built
+      (descriptions, configured) <- readConfiguredPackages verbosity plan (cpCustomSetups configuredProject) built
 
       ensureBuckconfigAndPackage verbosity projectRoot
       configureCache verbosity projectRoot cache

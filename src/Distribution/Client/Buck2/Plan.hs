@@ -36,6 +36,7 @@ import Distribution.Compiler (AbiTag (..), CompilerId)
 import Distribution.Package (PackageId, PackageIdentifier (..), mkPackageName)
 import Distribution.Simple.Utils (die')
 import Distribution.System (Platform (..))
+import Distribution.Types.BuildType (BuildType)
 import Distribution.Types.ComponentName (ComponentName)
 import Distribution.Types.UnitId (UnitId, mkUnitId)
 
@@ -76,6 +77,9 @@ data Unit = Unit
   , unitPackageId :: PackageId
   , unitStyle :: Maybe UnitStyle
   -- ^ 'Nothing' for a package that comes with GHC.
+  , unitBuildType :: Maybe BuildType
+  -- ^ The build type that the package's @.cabal@ file gives. It is
+  -- 'Nothing' for a package that comes with GHC.
   , unitDistDir :: Maybe FilePath
   , unitSrcDir :: Maybe FilePath
   -- ^ For a unit that is built in place, the directory that it is built
@@ -165,6 +169,7 @@ instance Aeson.FromJSON Unit where
           "local" -> return (Just Local)
           "inplace" -> return (Just Inplace)
           _ -> fail ("unknown style " ++ show s)
+    buildType <- traverse (parsecValue "build-type") =<< o .:? "build-type"
     distDir <- o .:? "dist-dir"
     srcDir <- o .:? "src-dir"
     buildInfo <- o .:? "build-info"
@@ -193,6 +198,7 @@ instance Aeson.FromJSON Unit where
         { unitId = uid
         , unitPackageId = PackageIdentifier (mkPackageName name) version
         , unitStyle = style
+        , unitBuildType = buildType
         , unitDistDir = distDir
         , unitSrcDir = srcDir
         , unitBuildInfo = buildInfo
