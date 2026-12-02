@@ -11,7 +11,6 @@ module Distribution.Client.Buck2.Plan
   , PackageDb (..)
   , Unit (..)
   , UnitStyle (..)
-  , PackageSource (..)
   , readPlan
   , lookupUnit
   , planGlobalDb
@@ -70,21 +69,15 @@ data UnitStyle
     Inplace
   deriving (Eq)
 
--- | Where the source of a unit is.
-data PackageSource
-  = -- | A directory, which is where a package of the project is.
-    LocalDirectory FilePath
-  | -- | A tarball or a repository, which cabal unpacks to build from.
-    Unpacked
-  deriving (Eq)
-
 data Unit = Unit
   { unitId :: UnitId
   , unitPackageId :: PackageId
   , unitStyle :: Maybe UnitStyle
   -- ^ 'Nothing' for a package that comes with GHC.
-  , unitSource :: Maybe PackageSource
   , unitDistDir :: Maybe FilePath
+  , unitSrcDir :: Maybe FilePath
+  -- ^ For a unit that is built in place, the directory that it is built
+  -- from. A package that isn't in a local directory is unpacked there.
   , unitBuildInfo :: Maybe FilePath
   -- ^ Where Cabal writes the unit's @build-info.json@.
   , unitComponents :: [ComponentName]
@@ -158,8 +151,8 @@ instance Aeson.FromJSON Unit where
           "local" -> return (Just Local)
           "inplace" -> return (Just Inplace)
           _ -> fail ("unknown style " ++ show s)
-    source <- traverse packageSource =<< o .:? "pkg-src"
     distDir <- o .:? "dist-dir"
+    srcDir <- o .:? "src-dir"
     buildInfo <- o .:? "build-info"
     component <- traverse (parsecValue "component-name") =<< o .:? "component-name"
     components <- o .:? "components"
@@ -186,8 +179,8 @@ instance Aeson.FromJSON Unit where
         { unitId = uid
         , unitPackageId = PackageIdentifier (mkPackageName name) version
         , unitStyle = style
-        , unitSource = source
         , unitDistDir = distDir
+        , unitSrcDir = srcDir
         , unitBuildInfo = buildInfo
         , unitComponents = names
         , unitWholePackage = isNothing component && isJust components
@@ -199,11 +192,6 @@ instance Aeson.FromJSON Unit where
         }
     where
       unitIds obj key = map mkUnitId <$> obj .:? key .!= []
-      packageSource = Aeson.withObject "pkg-src" $ \src -> do
-        srcType <- src .: "type"
-        case srcType :: String of
-          "local" -> LocalDirectory <$> src .: "path"
-          _ -> return Unpacked
 
 -- | A field whose value is a string in the syntax of the @.cabal@ file.
 parsecField :: Parsec a => Aeson.Object -> Aeson.Key -> Aeson.Parser a

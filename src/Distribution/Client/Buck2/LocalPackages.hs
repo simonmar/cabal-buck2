@@ -25,7 +25,7 @@ import qualified Data.Set as Set
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive)
 import System.FilePath (makeRelative, normalise, (</>))
 
-import Distribution.Client.DistDirLayout (DistDirLayout (distUnpackedSrcDirectory, distUnpackedSrcRootDirectory))
+import Distribution.Client.DistDirLayout (DistDirLayout (distUnpackedSrcRootDirectory))
 import Distribution.Types.UnitId (UnitId)
 
 import Distribution.Package (PackageId, PackageName, packageName, unPackageName)
@@ -37,7 +37,7 @@ import Distribution.Types.Dependency (depPkgName)
 import Distribution.Types.ExeDependency (ExeDependency (..))
 import Distribution.Types.UnqualComponentName (UnqualComponentName, unUnqualComponentName)
 
-import Distribution.Client.Buck2.Plan (PackageSource (..), Plan (..), Unit (..), UnitStyle (..), lookupUnit)
+import Distribution.Client.Buck2.Plan (Plan (..), Unit (..), UnitStyle (..), lookupUnit)
 
 -- | Does buck2 (rather than cabal) build this unit from source? True for
 -- every package of the project, and for every other package that cabal
@@ -107,24 +107,13 @@ data DependencyMode
   deriving (Eq)
 
 -- | The directory on disk that holds the source of a package that buck2
--- builds from source. For a package of the project, that is always a local
--- directory. Any other package was unpacked from its tarball to
--- 'distUnpackedSrcDirectory', by cabal when it configured the package.
---
--- That includes a @source-repository-package@. cabal makes an sdist tarball
--- of the package in the checkout, and unpacks that like any other tarball.
-packageSourceDir :: Verbosity -> DistDirLayout -> Unit -> IO FilePath
-packageSourceDir verbosity distDirLayout unit = case unitSource unit of
-  Just (LocalDirectory dir) -> return dir
-  _ | unitStyle unit == Just Local -> unsupported
-  Just Unpacked -> return (distUnpackedSrcDirectory distDirLayout (unitPackageId unit))
-  Nothing -> unsupported
-  where
-    unsupported =
-      die' verbosity $
-        "cabal buck2: local package "
-          ++ prettyShow (unitPackageId unit)
-          ++ " isn't an unpacked local directory - can't generate a BUCK file for it."
+-- builds from source. Every such package is built in place by cabal, so
+-- @plan.json@ gives its directory. A package that isn't in a local
+-- directory, such as one from a tarball or a @source-repository-package@,
+-- was unpacked there by cabal when it configured the package.
+packageSourceDir :: Verbosity -> Unit -> IO FilePath
+packageSourceDir verbosity unit =
+  maybe (die' verbosity ("cabal buck2: plan.json doesn't give the source directory of " ++ prettyShow (unitId unit))) return (unitSrcDir unit)
 
 -- | A package that buck2 builds from source.
 data BuiltPackage = BuiltPackage
@@ -155,7 +144,7 @@ builtLocalPackages verbosity distDirLayout customSetups descriptions units = do
   pkgs <-
     fmap (nubBy ((==) `on` bpDir)) . sequenceA $
       [ do
-        dir <- packageSourceDir verbosity distDirLayout unit
+        dir <- packageSourceDir verbosity unit
         desc <-
           maybe (die' verbosity ("cabal buck2: no package description for " ++ prettyShow pkgId)) return $
             Map.lookup pkgId descriptions
