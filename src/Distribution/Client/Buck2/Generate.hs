@@ -40,15 +40,14 @@ import Distribution.Compiler (CompilerFlavor (GHC))
 import qualified Distribution.ModuleName as ModuleName
 import Distribution.Package (packageName, packageVersion)
 import Distribution.PackageDescription
-  ( Benchmark (benchmarkBuildInfo, benchmarkInterface, benchmarkName)
+  ( Benchmark (benchmarkInterface, benchmarkName)
   , BenchmarkInterface (..)
   , BuildInfo
-  , Executable (buildInfo, exeName, modulePath)
-  , ForeignLib (foreignLibBuildInfo)
+  , Executable (exeName, modulePath)
   , Library (exposedModules, libBuildInfo, libName)
   , LibraryName (..)
   , PackageDescription
-  , TestSuite (testBuildInfo, testInterface, testName)
+  , TestSuite (testInterface, testName)
   , TestSuiteInterface (..)
   , buildToolDepends
   , customFieldsBI
@@ -211,13 +210,7 @@ generatePackageTargets localIndex projectRoot configuredComponents externalBuild
             , m /= autogenPathsModuleName pkgDesc
             ]
       | otherwise = Set.empty
-    comps = map configured (pkgBuildableComponents pkgDesc)
-
-    -- The component as configuring left it: with what a @configure@ script
-    -- found (in a @.buildinfo@ file) added to it.
-    configured comp = maybe comp (\cc -> withBuildInfo (ccBuildInfo cc) comp) (configuredFor pkgDesc configuredComponents comp)
-
-    results = map generate comps
+    results = map generate (pkgBuildableComponents pkgDesc)
     components = [c{scBootSrcs = bootSources sources (scSrcs c)} | c <- concatMap ctSpec results]
     targets =
       PackageTargets
@@ -232,15 +225,6 @@ generatePackageTargets localIndex projectRoot configuredComponents externalBuild
 -- tests aren't enabled, say). Callers skip such a component.
 configuredFor :: PackageDescription -> ConfiguredComponents -> Component -> Maybe ConfiguredComponent
 configuredFor pkgDesc configuredComponents comp = Map.lookup (packageName pkgDesc, componentName comp) configuredComponents
-
--- | A component with its build info replaced.
-withBuildInfo :: BuildInfo -> Component -> Component
-withBuildInfo bi comp = case comp of
-  CLib lib -> CLib lib{libBuildInfo = bi}
-  CFLib flib -> CFLib flib{foreignLibBuildInfo = bi}
-  CExe exe -> CExe exe{buildInfo = bi}
-  CTest test -> CTest test{testBuildInfo = bi}
-  CBench bench -> CBench bench{benchmarkBuildInfo = bi}
 
 -- | Two components referencing the same autogen file (the package's
 -- @Paths_\<pkg\>@ module) each produce it; keep one entry per target, at the

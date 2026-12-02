@@ -17,6 +17,7 @@ module Distribution.Client.Buck2.Plan
   , planGlobalDb
   , planStoreDb
   , parsecField
+  , parsecList
   , parsecValue
   ) where
 
@@ -207,6 +208,11 @@ instance Aeson.FromJSON Unit where
 -- | A field whose value is a string in the syntax of the @.cabal@ file.
 parsecField :: Parsec a => Aeson.Object -> Aeson.Key -> Aeson.Parser a
 parsecField o key = parsecValue (Key.toString key) =<< o .: key
+
+-- | A field whose value is a list of strings, each in the syntax of the
+-- @.cabal@ file.
+parsecList :: Parsec a => Aeson.Object -> Aeson.Key -> Aeson.Parser [a]
+parsecList o key = traverse (parsecValue (Key.toString key)) =<< o .: key
 
 parsecValue :: Parsec a => String -> String -> Aeson.Parser a
 parsecValue what s = either (\err -> fail (what ++ ": can't read " ++ show s ++ ": " ++ err)) return (eitherParsec s)
