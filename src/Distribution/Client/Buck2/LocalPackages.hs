@@ -1,18 +1,13 @@
 -- | Which packages of a project @cabal buck2@ builds from source with buck2
 -- (rather than leaving to cabal), and facts about them that come from the
--- elaborated install plan rather than from their @.cabal@ files.
+-- build plan rather than from their @.cabal@ files.
 module Distribution.Client.Buck2.LocalPackages
   ( DependencyMode (..)
   , isBuiltLocally
-  , planElab
-  , builtLocalElabs
-  , setupDependencyUnits
+  , builtLocalUnits
   , prebuiltUnits
-  , packageSourceDir
-  , componentNamesFor
   , BuiltPackage (..)
   , builtLocalPackages
-  , translateCustomSetups
   , rootRelativeDir
   , nonLibraryTargetName
   , ToolTarget (..)
@@ -20,7 +15,6 @@ module Distribution.Client.Buck2.LocalPackages
   , localBuildTools
   , wantedBuildTools
   , packagesWithData
-  , projectTestOptions
   ) where
 
 import Distribution.Client.Compat.Prelude
@@ -32,98 +26,55 @@ import System.Directory (doesDirectoryExist, doesFileExist, listDirectory, remov
 import System.FilePath (makeRelative, normalise, (</>))
 
 import Distribution.Client.DistDirLayout (DistDirLayout (distUnpackedSrcDirectory, distUnpackedSrcRootDirectory))
-import qualified Distribution.Client.InstallPlan as InstallPlan
-import qualified Distribution.Compat.Graph as Graph
-import Distribution.Client.ProjectPlanning
-  ( ElaboratedConfiguredPackage (..)
-  , ElaboratedInstallPlan
-  )
-import Distribution.Client.ProjectPlanning.Types
-  ( BuildStyle (BuildAndInstall)
-  , ElaboratedPackageOrComponent (ElabComponent, ElabPackage)
-  , elabComponentName
-  , elabLibDependencies
-  , elabOrderExeDependencies
-  , elabSetupDependencies
-  )
-import Distribution.Client.Types (confInstId)
-import Distribution.Client.Types.PackageLocation (PackageLocation (..))
-import Distribution.Types.UnitId (UnitId, newSimpleUnitId)
+import Distribution.Types.UnitId (UnitId)
 
-import Distribution.Package (HasUnitId (installedUnitId), PackageId, PackageInstalled (installedDepends), PackageName, packageId, packageName, unPackageName)
+import Distribution.Package (PackageId, PackageName, packageName, unPackageName)
 import Distribution.PackageDescription (PackageDescription)
 import qualified Distribution.PackageDescription as PD
-import Distribution.Simple.InstallDirs (PathTemplate)
-import Distribution.Simple.Utils (die', info, ordNub, warn)
-import Distribution.Types.Component (componentBuildInfo, componentName)
-import Distribution.Types.ComponentName (ComponentName (CTestName))
+import Distribution.Simple.Utils (die', info, ordNub)
+import Distribution.Types.Component (componentBuildInfo)
 import Distribution.Types.Dependency (depPkgName)
 import Distribution.Types.ExeDependency (ExeDependency (..))
 import Distribution.Types.UnqualComponentName (UnqualComponentName, unUnqualComponentName)
 
+import Distribution.Client.Buck2.Plan (PackageSource (..), Plan (..), Unit (..), UnitStyle (..), lookupUnit)
 
--- | Does buck2 (rather than cabal) build this package from source? True
--- for every genuinely local package, *plus* every non-local one whose own
--- build was forced 'inplace' by depending on one - when a non-local
--- package is forced inplace it must be built by buck2 from source too,
--- otherwise the build would contain multiple incompatible versions of the
--- local dependency. A real-world example is hackage-security in the cabal
--- project, which is not a local package but depends on the local
--- Cabal-syntax.
+-- | Does buck2 (rather than cabal) build this unit from source? True for
+-- every package of the project, and for every other package that cabal
+-- builds in place because it depends on one. Such a package must be built by
+-- buck2 from source too, or the build would have two incompatible versions
+-- of the package of the project that it depends on. A real-world example is
+-- hackage-security in the cabal project, which is not a package of the
+-- project but depends on Cabal-syntax, which is.
 --
 -- With 'DependenciesFromSource' that is every package that GHC doesn't come
 -- with: the dependencies are unpacked from their tarballs and built like the
 -- project's own packages, and nothing is left to the cabal store.
-isBuiltLocally :: DependencyMode -> ElaboratedConfiguredPackage -> Bool
-isBuiltLocally DependenciesFromSource _ = True
-isBuiltLocally DependenciesFromStore elab = elabLocalToProject elab || elabBuildStyle elab /= BuildAndInstall
+isBuiltLocally :: DependencyMode -> Unit -> Bool
+isBuiltLocally DependenciesFromSource unit = isJust (unitStyle unit)
+isBuiltLocally DependenciesFromStore unit = unitStyle unit `elem` [Just Local, Just Inplace]
 
--- | The package of a plan node that is not a package of GHC's. One that is
--- already in the cabal store has been 'Installed', so is not 'Configured',
--- but its source is what buck2 builds with @--source-deps@.
-planElab :: InstallPlan.GenericPlanPackage ipkg srcpkg -> Maybe srcpkg
-planElab (InstallPlan.Configured spkg) = Just spkg
-planElab (InstallPlan.Installed spkg) = Just spkg
-planElab InstallPlan.PreExisting{} = Nothing
-
--- | The packages that buck2 builds from source: those 'isBuiltLocally' says
--- it does, that the project's packages need to be built or to be built
--- with. A package that is only a dependency of a package's @Setup.hs@
--- (@setup-depends@) is not needed, as nothing here runs a @Setup.hs@.
-builtLocalElabs :: DependencyMode -> ElaboratedInstallPlan -> [ElaboratedConfiguredPackage]
-builtLocalElabs mode plan =
-  [ elab
-  | Just elab <- map planElab (InstallPlan.toList plan)
-  , isBuiltLocally mode elab
-  , elabUnitId elab `Set.member` needed
+-- | The units that buck2 builds from source, out of those that were
+-- configured: those that 'isBuiltLocally' says it does, that the project's
+-- packages need to be built or to be built with. A package that is only a
+-- dependency of a package's @Setup.hs@ (@setup-depends@) is not needed, as
+-- nothing here runs a @Setup.hs@.
+builtLocalUnits :: DependencyMode -> Set UnitId -> Plan -> [Unit]
+builtLocalUnits mode configured plan =
+  [ unit
+  | unit <- planUnits plan
+  , unitId unit `Set.member` configured
+  , isBuiltLocally mode unit
+  , unitId unit `Set.member` needed
   ]
   where
-    needed = closure Set.empty [elabUnitId elab | Just elab <- map planElab (InstallPlan.toList plan), elabLocalToProject elab]
+    needed = closure Set.empty [unitId unit | unit <- planUnits plan, unitStyle unit == Just Local]
     closure seen [] = seen
     closure seen (uid : rest)
       | uid `Set.member` seen = closure seen rest
-      | otherwise = case InstallPlan.lookup plan uid >>= planElab of
-          Just elab ->
-            closure (Set.insert uid seen) (libDependencies elab ++ elabOrderExeDependencies elab ++ rest)
-          _ -> closure (Set.insert uid seen) rest
-    -- Not 'elabOrderLibDependencies', which for a package that is elaborated
-    -- as a whole (one with a @Custom@ build type) also has the dependencies
-    -- of its @Setup.hs@.
-    libDependencies elab = [newSimpleUnitId (confInstId dep) | (dep, _) <- elabLibDependencies elab]
-
--- | The packages (and what they need) that a @SetupHooks.hs@ of a package that
--- buck2 builds from source needs. They are not built by buck2: cabal builds
--- them, into its store, and the hooks are run from there.
-setupDependencyUnits :: DependencyMode -> ElaboratedInstallPlan -> Set.Set UnitId
-setupDependencyUnits mode plan =
-  Set.fromList
-    [ installedUnitId dep
-    | elab <- builtLocalElabs mode plan
-    , PD.buildType (elabPkgDescription elab) == PD.Hooks
-    , dep <- InstallPlan.dependencyClosure plan [newSimpleUnitId (confInstId cid) | (cid, _) <- elabSetupDependencies elab]
-    , -- GHC's own packages stay available.
-      isJust (planElab dep)
-    ]
+      | otherwise = case lookupUnit plan uid of
+          Just unit -> closure (Set.insert uid seen) (unitDepends unit ++ unitExeDepends unit ++ rest)
+          Nothing -> closure (Set.insert uid seen) rest
 
 -- | The packages that the packages buck2 builds from source need to be built
 -- and linked: the libraries they depend on, and what those need. Not the
@@ -138,19 +89,14 @@ setupDependencyUnits mode plan =
 -- would be two prebuilt libraries with the one name. The setup scripts that
 -- cabal runs to build other packages (and what they need) are not among
 -- them either, and having them would mean more than one version of some
--- packages.
-prebuiltUnits :: DependencyMode -> ElaboratedInstallPlan -> Set.Set UnitId
-prebuiltUnits mode plan = closure Set.empty (concatMap deps (builtLocalElabs mode plan))
+-- packages. Nor are the libraries that buck2 builds itself.
+prebuiltUnits :: Plan -> [Unit] -> Set.Set UnitId
+prebuiltUnits plan built = closure Set.empty (concatMap unitDepends built) `Set.difference` Set.fromList (map unitId built)
   where
-    deps elab = [newSimpleUnitId (confInstId dep) | (dep, _) <- elabLibDependencies elab]
     closure seen [] = seen
     closure seen (uid : rest)
       | uid `Set.member` seen = closure seen rest
-      | otherwise = closure (Set.insert uid seen) (next uid ++ rest)
-    next uid = case InstallPlan.lookup plan uid of
-      Just (InstallPlan.PreExisting ipkg) -> installedDepends ipkg
-      Just pkg | Just elab <- planElab pkg -> deps elab
-      _ -> []
+      | otherwise = closure (Set.insert uid seen) (maybe [] unitDepends (lookupUnit plan uid) ++ rest)
 
 -- | How the dependencies of the project are built.
 data DependencyMode
@@ -161,47 +107,24 @@ data DependencyMode
   deriving (Eq)
 
 -- | The directory on disk that holds the source of a package that buck2
--- builds from source. For a package that is local to the project, that is
--- always a 'LocalUnpackedPackage' directory. Any other package was unpacked
--- from its tarball to 'distUnpackedSrcDirectory' (see
--- "Distribution.Client.Buck2.Unpack").
+-- builds from source. For a package of the project, that is always a local
+-- directory. Any other package was unpacked from its tarball to
+-- 'distUnpackedSrcDirectory', by cabal when it configured the package.
 --
--- That includes a @source-repository-package@. Its location holds the path
--- of the sdist tarball that cabal made from the checkout, not the path of the
--- checkout, so it was unpacked like any other tarball. Beware that
--- 'Distribution.Client.ProjectPlanning.Types.dataDirEnvVarForPackage' in
--- cabal-install uses that path as if it were the checkout directory, so it
--- isn't a good model to follow here.
-packageSourceDir :: Verbosity -> DistDirLayout -> ElaboratedConfiguredPackage -> IO FilePath
-packageSourceDir verbosity distDirLayout elab = case elabPkgSourceLocation elab of
-  LocalUnpackedPackage dir -> return dir
-  _ | elabLocalToProject elab -> unsupported
-  LocalTarballPackage{} -> return unpackedPath
-  RemoteTarballPackage{} -> return unpackedPath
-  RepoTarballPackage{} -> return unpackedPath
-  RemoteSourceRepoPackage _ (Just _) -> return unpackedPath
-  RemoteSourceRepoPackage _ Nothing -> unsupported
+-- That includes a @source-repository-package@. cabal makes an sdist tarball
+-- of the package in the checkout, and unpacks that like any other tarball.
+packageSourceDir :: Verbosity -> DistDirLayout -> Unit -> IO FilePath
+packageSourceDir verbosity distDirLayout unit = case unitSource unit of
+  Just (LocalDirectory dir) -> return dir
+  _ | unitStyle unit == Just Local -> unsupported
+  Just Unpacked -> return (distUnpackedSrcDirectory distDirLayout (unitPackageId unit))
+  Nothing -> unsupported
   where
-    unpackedPath = distUnpackedSrcDirectory distDirLayout (elabPkgSourceId elab)
     unsupported =
       die' verbosity $
         "cabal buck2: local package "
-          ++ prettyShow (packageId elab)
+          ++ prettyShow (unitPackageId unit)
           ++ " isn't an unpacked local directory - can't generate a BUCK file for it."
-
--- | The buildable component names for one elaborated node - either the
--- single component 'elabComponentName' itself names (per-component
--- elaboration, @ElabComponent@), or *every* buildable component of the
--- whole package it configured (whole-package elaboration,
--- @ElabPackage@ - see 'elabComponentName's own haddock, "there could be
--- more, but default this": one @configureFinal@ call in that mode
--- genuinely produces a 'ComponentLocalBuildInfo' for every component of
--- the package internally, regardless of which single one
--- 'elabComponentName' defaults to).
-componentNamesFor :: ElaboratedConfiguredPackage -> PackageDescription -> [ComponentName]
-componentNamesFor elab pkgDesc = case elabPkgOrComp elab of
-  ElabComponent _ -> maybeToList (elabComponentName elab)
-  ElabPackage _ -> [componentName comp | comp <- PD.pkgBuildableComponents pkgDesc]
 
 -- | A package that buck2 builds from source.
 data BuiltPackage = BuiltPackage
@@ -213,64 +136,38 @@ data BuiltPackage = BuiltPackage
   -- like one.
   , bpCustomSetup :: Bool
   -- ^ A package with @build-type: Custom@ that is built as if it didn't
-  -- (see 'translateCustomSetups'): 'bpDescription' has the build type it is
-  -- built as.
+  -- (see 'Distribution.Client.Buck2.Configure.configureProject'):
+  -- 'bpDescription' has the build type it is built as.
   }
 
--- | For @--enable-custom-setup@: the plan, with each package that buck2
--- builds and that has @build-type: Custom@ built as if it had @build-type:
--- Configure@ if it has a @configure@ script, or @Simple@ if not (as Hadrian
--- does), and the packages that are. Their @Setup.hs@ isn't run, so whatever
--- it does is up to the project.
-translateCustomSetups :: Verbosity -> DependencyMode -> DistDirLayout -> ElaboratedInstallPlan -> IO (ElaboratedInstallPlan, Set PackageId)
-translateCustomSetups verbosity mode distDirLayout plan = do
-  pkgs <- traverse translate (InstallPlan.toList plan)
-  let translated = Map.fromList (mapMaybe snd pkgs)
-  for_ (Map.toList translated) $ \(pkgId, buildType) ->
-    warn verbosity $
-      "cabal buck2: building "
-        ++ prettyShow pkgId
-        ++ " as if it had build-type: "
-        ++ prettyShow buildType
-        ++ " (--enable-custom-setup), so its Setup.hs isn't run"
-  return (InstallPlan.new (InstallPlan.planIndepGoals plan) (Graph.fromDistinctList (map fst pkgs)), Map.keysSet translated)
-  where
-    translate pkg = case pkg of
-      InstallPlan.Configured elab -> translateElab InstallPlan.Configured elab
-      -- With --source-deps, a dependency that an earlier build put in the
-      -- cabal store is in the plan as installed. buck2 still builds it from
-      -- source, so it has to be translated too.
-      InstallPlan.Installed elab -> translateElab InstallPlan.Installed elab
-      InstallPlan.PreExisting{} -> return (pkg, Nothing)
-    translateElab con elab
-      | isBuiltLocally mode elab
-      , PD.buildType desc == PD.Custom = do
-          dir <- packageSourceDir verbosity distDirLayout elab
-          hasConfigure <- doesFileExist (dir </> "configure")
-          let buildType = if hasConfigure then PD.Configure else PD.Simple
-          return (con elab{elabPkgDescription = desc{PD.buildTypeRaw = Just buildType}}, Just (packageId elab, buildType))
-      | otherwise = return (con elab, Nothing)
-      where
-        desc = elabPkgDescription elab
-
--- | Every package buck2 builds from source. Per-component elaboration gives
--- each such package one 'ElaboratedConfiguredPackage' per component, all
--- sharing the same directory and 'PackageDescription', so there is one
--- entry per directory here.
-builtLocalPackages :: Verbosity -> DependencyMode -> DistDirLayout -> Set PackageId -> ElaboratedInstallPlan -> IO [BuiltPackage]
-builtLocalPackages verbosity mode distDirLayout customSetups plan = do
+-- | Every package buck2 builds from source. A package can have one unit for
+-- each of its components, all with the same directory and
+-- 'PackageDescription', so there is one entry per directory here.
+builtLocalPackages
+  :: Verbosity
+  -> DistDirLayout
+  -> Set PackageId
+  -- ^ The packages that @--enable-custom-setup@ changed the build type of.
+  -> Map PackageId PackageDescription
+  -> [Unit]
+  -> IO [BuiltPackage]
+builtLocalPackages verbosity distDirLayout customSetups descriptions units = do
   pkgs <-
     fmap (nubBy ((==) `on` bpDir)) . sequenceA $
       [ do
-        dir <- packageSourceDir verbosity distDirLayout elab
+        dir <- packageSourceDir verbosity distDirLayout unit
+        desc <-
+          maybe (die' verbosity ("cabal buck2: no package description for " ++ prettyShow pkgId)) return $
+            Map.lookup pkgId descriptions
         return
           BuiltPackage
             { bpDir = dir
-            , bpDescription = elabPkgDescription elab
-            , bpInProject = elabLocalToProject elab
-            , bpCustomSetup = packageId elab `Set.member` customSetups
+            , bpDescription = desc
+            , bpInProject = unitStyle unit == Just Local
+            , bpCustomSetup = pkgId `Set.member` customSetups
             }
-      | elab <- builtLocalElabs mode plan
+      | unit <- units
+      , let pkgId = unitPackageId unit
       ]
   -- Everything that refers to a package does so by its name (a dependency in
   -- a .cabal file is one), so two versions of one package can't both be
@@ -422,15 +319,3 @@ packagesWithData pkgs =
       | comp <- PD.pkgBuildableComponents desc
       , dep <- PD.targetBuildDepends (componentBuildInfo comp)
       ]
-
--- | The project's @test-options:@ for each test-suite that has any - only
--- the elaborated package knows them (they aren't part of the @.cabal@ file
--- or the 'LocalBuildInfo').
-projectTestOptions :: DependencyMode -> ElaboratedInstallPlan -> Map (PackageName, ComponentName) [PathTemplate]
-projectTestOptions mode plan =
-  Map.fromList
-    [ ((packageName elab, cname), elabTestTestOptions elab)
-    | elab <- builtLocalElabs mode plan
-    , not (null (elabTestTestOptions elab))
-    , cname@CTestName{} <- componentNamesFor elab (elabPkgDescription elab)
-    ]

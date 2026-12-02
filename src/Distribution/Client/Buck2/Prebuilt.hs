@@ -66,32 +66,12 @@ import System.FilePath
   , (</>)
   )
 
-import qualified Distribution.Client.InstallPlan as InstallPlan
-
-import Distribution.Client.DistDirLayout
-  ( CabalDirLayout (cabalStoreDirLayout)
-  , StoreDirLayout (storeDirectory, storePackageDBPath)
-  )
-import Distribution.Client.ProjectPlanning
-  ( ElaboratedConfiguredPackage (elabInstallDirs)
-  , ElaboratedInstallPlan
-  , ElaboratedSharedConfig (pkgConfigCompiler, pkgConfigCompilerProgs, pkgConfigPlatform)
-  )
-import Distribution.Client.ProjectPlanning.Types (elabComponentName)
+import Distribution.Compiler (CompilerId (..))
 import Distribution.Types.ComponentName (ComponentName (CExeName))
 
 import Distribution.InstalledPackageInfo (parseInstalledPackageInfo)
-import Distribution.Package (HasUnitId (installedUnitId), packageName, packageVersion)
+import Distribution.Package (packageName, packageVersion)
 import Distribution.Simple.BuildPaths (dllExtension, exeExtension)
-import Distribution.Simple.Compiler
-  ( Compiler (compilerProperties)
-  , compilerVersion
-  )
-import Distribution.Simple.GHC (getGlobalPackageDB)
-import qualified Distribution.Simple.InstallDirs as InstallDirs
-import Distribution.Simple.Program.Builtin (ghcProgram)
-import Distribution.Simple.Program.Db (lookupProgram)
-import Distribution.Simple.Program.Types (programPath)
 import Distribution.Simple.Utils (die', notice, ordNub, warn)
 import Distribution.System (OS (..), Platform (..))
 import Distribution.Utils.MD5 (md5, showMD5)
@@ -106,93 +86,75 @@ import Distribution.Types.InstalledPackageInfo
       )
   )
 import Distribution.Types.LibraryName (LibraryName (LMainLibName, LSubLibName))
-import Distribution.Types.PackageName (PackageName, unPackageName)
+import Distribution.Types.PackageName (PackageName, mkPackageName, unPackageName)
 import Distribution.Types.UnitId (UnitId, unUnitId)
-import Distribution.Types.UnqualComponentName (UnqualComponentName, unUnqualComponentName)
+import Distribution.Types.UnqualComponentName (UnqualComponentName, mkUnqualComponentName, unUnqualComponentName)
 
 import Distribution.Client.Buck2.Fingerprint (ccFingerprint, ghcFingerprint)
-import Distribution.Client.Buck2.Toolchain (Toolchain (..), findToolchain, linkToolchain)
-import Distribution.Client.Buck2.LocalPackages (ToolTarget (..), planElab)
+import Distribution.Client.Buck2.Toolchain (Toolchain (..), findToolchain, linkToolchain, readGhcInfo)
+import Distribution.Client.Buck2.LocalPackages (ToolTarget (..))
+import Distribution.Client.Buck2.Plan (Plan (..), Unit (..), UnitStyle (Global), planGlobalDb, planStoreDb)
 import Distribution.Client.Buck2.Version (cabalBuck2Version)
 import Distribution.Client.Buck2.Starlark
 
--- | Generate\/refresh @third-party\/haskell@ from the dependency closure
--- of an already-built, already-pruned install plan. Returns:
+-- | Generate or refresh @third-party\/haskell@ from the dependency closure
+-- of an install plan whose dependencies have been built.
 --
---   * The name of every @wantedBuildTools@ pair this project's own
---     dependency closure resolved a real binary for - each one also
---     gets a real @export_file()@ target in the generated
---     @third-party\/haskell\/BUCK@ (@\/\/third-party\/haskell:\<name\>-exe@),
---     for "Distribution.Client.Buck2.Generate" to reference from a
---     component's own @build_tool_depends@ (see that module's own
---     @buildToolDependsArg@) - a real buck2 dependency edge, not a
---     host-filesystem symlink farm resolved once at generation time (the
---     wanted pair's own *local*-package half, if any, is a completely
---     separate case handled entirely by "Distribution.Client.Buck2.Generate" itself, referencing
---     that package's own real, already-generated @haskell_binary()@
---     target directly - this function only ever sees, and only needs to
---     handle, already-installed *external* dependencies).
---   * The real, already-parsed 'InstalledPackageInfo' for every resolved
---     dependency - callers that need a real
---     'Distribution.Simple.PackageIndex.InstalledPackageIndex' (e.g. to
---     build a genuine 'LocalBuildInfo' via "Distribution.Client.InLibrary",
---     the way "Distribution.Client.Buck2.Configure" does) can build one directly
---     from this via 'PackageIndex.fromList' without a second, independent
---     walk of the same @.conf@ files.
+-- The result is the name of each of the @wantedBuildTools@ that is an
+-- executable of a dependency in the store. Each one gets an @export_file()@
+-- target in the generated @third-party\/haskell\/BUCK@, named
+-- @\/\/third-party\/haskell:\<name\>-exe@, which
+-- "Distribution.Client.Buck2.Generate" refers to from the
+-- @build_tool_depends@ of a component that needs the tool. A tool from a
+-- package that buck2 builds itself isn't handled here: Generate refers to the
+-- @haskell_binary()@ target of that package directly.
 generatePrebuilt
   :: Verbosity
   -> FilePath
   -- ^ project root (the buck2 cell root)
-  -> CabalDirLayout
-  -> ElaboratedSharedConfig
-  -> ElaboratedInstallPlan
-  -- ^ 'elaboratedPlanToExecute': already pruned to exactly the (test\/
-  -- benchmark-flag-aware) dependency closure that was just built. Never
-  -- contains a package buck2 builds from source itself (a local package,
-  -- or a non-local one built @inplace@ because it depends on one - see
-  -- 'Distribution.Client.Buck2.LocalPackages.isBuiltLocally'): those get a real @haskell_library()@ from
-  -- "Distribution.Client.Buck2.Generate" instead, and are excluded from
-  -- this plan before it's even built. So every unit id here is either a
-  -- GHC global\/boot package or one installed to the cabal store.
+  -> Plan
   -> Set UnitId
-  -- ^ The packages that buck2 needs (see 'prebuiltUnits'), from those in the plan.
+  -- ^ The packages that buck2 needs (see 'prebuiltUnits'), from those in the
+  -- plan. Each of them is either one of GHC's packages or in the cabal
+  -- store.
   -> Map String ToolTarget
   -- ^ The preprocessors (@alex@, @happy@) that buck2 builds itself.
   -> Map String String
   -- ^ The tools that buck2 builds itself (see 'localBuildTools').
   -> [(PackageName, UnqualComponentName)]
-  -- ^ Every @pkg:exe@ named in any local component's own
-  -- @build-tool-depends:@, across the whole project - see this
-  -- function's own return-value haddock above.
+  -- ^ Every @pkg:exe@ in the @build-tool-depends@ of a component that buck2
+  -- builds.
   -> Map String FilePath
   -- ^ The program locations the user gave, by program name (see
   -- 'findToolchain').
-  -> IO (Set String, [InstalledPackageInfo])
-generatePrebuilt verbosity projectRoot cabalDirLayout shared depsPlan neededUnits toolTargets localTools wantedBuildTools userProgPaths = do
-  ghcProg <-
-    maybe (die' verbosity "cabal buck2: no 'ghc' program configured for this project - internal error.") return $
-      lookupProgram ghcProgram (pkgConfigCompilerProgs shared)
-  let compiler = pkgConfigCompiler shared
-      ghcVersionStr = prettyShow (compilerVersion compiler)
-      ghcDynamic = Map.lookup "GHC Dynamic" (compilerProperties compiler) == Just "YES"
-      storeLayout = cabalStoreDirLayout cabalDirLayout
-      storeDB = storePackageDBPath storeLayout compiler
-      storeRootAbs = storeDirectory storeLayout compiler
+  -> IO (Set String)
+generatePrebuilt verbosity projectRoot plan neededUnits toolTargets localTools wantedBuildTools userProgPaths = do
+  ghcPath <-
+    maybe (die' verbosity "cabal buck2: plan.json has no 'ghc' program - internal error.") return $
+      Map.lookup "ghc" (planPrograms plan)
+  globalDB <- maybe (die' verbosity "cabal buck2: plan.json doesn't say where GHC's global package db is") return (planGlobalDb plan)
+  storeDB <- maybe (die' verbosity "cabal buck2: plan.json doesn't say where the store's package db is") return (planStoreDb plan)
+  ghcInfo <- readGhcInfo ghcPath
+  let CompilerId _ ghcVersion = planCompilerId plan
+      ghcVersionStr = prettyShow ghcVersion
+      ghcDynamic = Map.lookup "GHC Dynamic" ghcInfo == Just "YES"
+      platform = planPlatform plan
+      -- The store keeps its package db in the directory for the compiler,
+      -- with each package's files in a directory of its own beside it.
+      storeRootAbs = takeDirectory storeDB
       targetDir = projectRoot </> "third-party" </> "haskell"
-      ghcBinAbs = takeDirectory (programPath ghcProg)
+      ghcBinAbs = takeDirectory ghcPath
+      globalRootAbs = takeDirectory globalDB
 
-  globalDB <- getGlobalPackageDB verbosity ghcProg
-  let globalRootAbs = takeDirectory globalDB
-
-      allUnitIds = ordNub [installedUnitId pkg | pkg <- InstallPlan.toList depsPlan, installedUnitId pkg `Set.member` neededUnits]
+      allUnitIds = ordNub [unitId unit | unit <- planUnits plan, unitId unit `Set.member` neededUnits]
       paths =
         RepoPaths
           { rpGhcVersion = ghcVersionStr
           , rpGlobalRootAbs = globalRootAbs
           , rpStoreRootAbs = storeRootAbs
           , rpStoreDbRel = makeRelative storeRootAbs storeDB
-          , rpDllExtension = dllExtension (pkgConfigPlatform shared)
-          , rpPicByDefault = case pkgConfigPlatform shared of
+          , rpDllExtension = dllExtension platform
+          , rpPicByDefault = case platform of
               Platform _ OSX -> True
               _ -> False
           , rpExternal = Map.empty
@@ -204,20 +166,16 @@ generatePrebuilt verbosity projectRoot cabalDirLayout shared depsPlan neededUnit
 
   notice verbosity "cabal buck2: resolving prebuilt dependency closure"
   packages <- catMaybes <$> traverse (readPackage verbosity paths storeDB) allUnitIds
-  let alexPath = findToolBinary paths shared depsPlan "alex"
-      happyPath = findToolBinary paths shared depsPlan "happy"
-      -- Every @build-tool-depends: pkg:exe@ pair the *external*
-      -- (already-installed) dependency closure can resolve a real
-      -- binary for - a local-package pair is never in `depsPlan` at all
-      -- (see this function's own haddock on that parameter), so this
-      -- silently, correctly resolves to nothing for one; entirely
-      -- 'Distribution.Client.Buck2.Generate's own job to notice that case and reference the
-      -- local package's real target directly instead.
+  let alexPath = findExeBinary plan (mkPackageName "alex") (mkUnqualComponentName "alex") >>= toRepoRelative paths
+      happyPath = findExeBinary plan (mkPackageName "happy") (mkUnqualComponentName "happy") >>= toRepoRelative paths
+      -- Each @build-tool-depends: pkg:exe@ that is an executable in the
+      -- store. One that buck2 builds itself isn't found here, and
+      -- "Distribution.Client.Buck2.Generate" refers to its target instead.
       buildToolPaths =
         Map.fromList
           [ (unUnqualComponentName exeName, path)
           | (pn, exeName) <- ordNub wantedBuildTools
-          , Just path <- [findExeBinaryAbs shared depsPlan pn exeName]
+          , Just path <- [findExeBinary plan pn exeName]
           ]
 
   -- Needed by any package's own library files, *and* independently by
@@ -259,13 +217,13 @@ generatePrebuilt verbosity projectRoot cabalDirLayout shared depsPlan neededUnit
   notice verbosity "cabal buck2: generating third-party/haskell/BUCK"
   writeBuckFile targetDir paths' packages buildToolPaths localTools
 
-  toolchain <- findToolchain verbosity userProgPaths (pkgConfigCompilerProgs shared) compiler
-  fingerprint <- ghcFingerprint compiler globalDB
-  ccPrint <- ccFingerprint compiler [("buck2 " ++ role, path) | (role, path) <- [("cc", tcCc toolchain), ("c++", tcCxx toolchain), ("linker", tcLinker toolchain)]]
+  toolchain <- findToolchain verbosity userProgPaths (planPrograms plan) ghcInfo
+  fingerprint <- ghcFingerprint ghcInfo globalDB
+  ccPrint <- ccFingerprint ghcInfo [("buck2 " ++ role, path) | (role, path) <- [("cc", tcCc toolchain), ("c++", tcCxx toolchain), ("linker", tcLinker toolchain)]]
   toolPaths <- linkToolchain (targetDir </> "toolchain") "third-party/haskell/toolchain" ccPrint toolchain
   writeToolsFile targetDir ghcVersionStr fingerprint ccPrint ghcDynamic toolPaths (tcCcType toolchain) toolTargets alexPath happyPath
 
-  return (Map.keysSet buildToolPaths, map rpInfo packages)
+  return (Map.keysSet buildToolPaths)
 
 -- | The repo-relative anchors every generated path is expressed against:
 -- the symlinks 'generatePrebuilt' just created, plus the GHC version
@@ -640,62 +598,30 @@ relTo root repoRelPrefix path =
   let r = makeRelative root path
    in if r /= path then Just (repoRelPrefix </> r) else Nothing
 
--- | The store-installed binary path (repo-relative, like everything else
--- 'toRepoRelative' produces) for a build-tool dependency package - e.g.
--- @alex@\/@happy@, needed by buck2/alex_happy.bzl to preprocess @.x@\/@.y@
--- sources - or 'Nothing' if the project doesn't need it at all. A
--- simplified 'CmdListBin.elaboratedPackage'\/@bin_file'@: alex\/happy are
--- always external Hackage dependencies, never a local package, so the
--- inplace-build-style branch that logic also has to handle never applies
--- here, and (being plain, single-executable packages) their own
--- executable is always named after the package itself, with no need to
--- resolve a target selector to find out which component that is.
-findToolBinary :: RepoPaths -> ElaboratedSharedConfig -> ElaboratedInstallPlan -> String -> Maybe FilePath
-findToolBinary paths shared plan toolName =
-  listToMaybe
-    [ rel
-    | pkg <- InstallPlan.toList plan
-    , Just elab <- [planElab pkg]
-    , prettyShow (packageName elab) == toolName
-    , let absPath = InstallDirs.bindir (elabInstallDirs elab) </> toolName <.> exeExtension (pkgConfigPlatform shared)
-    , Just rel <- [toRepoRelative paths absPath]
-    ]
-
--- | The real, absolute binary path for one @pkg:exe@ pair - 'Nothing' if
--- that package isn't in the resolved dependency closure at all, or has
--- no matching executable
--- component. Unlike 'findToolBinary' (which assumes the executable is
--- named after its own package - true for alex\/happy, both self-named
--- single-executable packages), this matches the package and executable
--- names independently, since a @build-tool-depends: pkg:exe@ entry can
--- legitimately name them differently.
+-- | The binary of an executable in the store, such as @alex@ or @happy@,
+-- which buck2 runs to preprocess @.x@ and @.y@ sources. The result is
+-- 'Nothing' if the plan doesn't have the executable in the store.
 --
--- A package brought in purely as a @build-tool-depends@ needs commonly
--- elaborate to *two* distinct plan nodes for the same package name - a
--- whole-package one (@elabComponentName@ @Nothing@ or some other
--- component) and a real per-executable one (@elabComponentName ==
--- Just (CExeName exeName)@) - and only the latter's own
--- 'elabInstallDirs' has a real, populated @bindir@ (confirmed the hard
--- way: the former's own @bindir@ computes to a real-looking but
--- entirely empty directory, no error, just @createProcess: posix_spawnp:
--- does not exist@ at the point of actually trying to run it). Preferring
--- an exact component-name match - falling back to any match sharing the
--- package name only if none exists, the same as 'findToolBinary' always
--- did - fixes this without needing to know in advance which shape a
--- given package's own plan happens to take.
-findExeBinaryAbs :: ElaboratedSharedConfig -> ElaboratedInstallPlan -> PackageName -> UnqualComponentName -> Maybe FilePath
-findExeBinaryAbs shared plan pn exeName =
-  listToMaybe (exact ++ fallback)
+-- A package with a @Custom@ build type is built as a whole, and @plan.json@
+-- doesn't give the binaries of such a unit. The store installs a package's
+-- executables in the @bin@ directory of the package's own directory in the
+-- store, so that is where the binary is.
+findExeBinary :: Plan -> PackageName -> UnqualComponentName -> Maybe FilePath
+findExeBinary plan pn exeName =
+  listToMaybe $
+    [ bin
+    | unit <- inStore'
+    , unitComponents unit == [CExeName exeName]
+    , Just bin <- [unitBinFile unit]
+    ]
+      ++ [ storeRoot </> prettyShow (unitId unit) </> "bin" </> unUnqualComponentName exeName <.> exeExtension (planPlatform plan)
+         | unit <- inStore'
+         , unitWholePackage unit
+         , CExeName exeName `elem` unitComponents unit
+         , Just storeRoot <- [takeDirectory <$> planStoreDb plan]
+         ]
   where
-    candidates =
-      [ elab
-      | pkg <- InstallPlan.toList plan
-      , Just elab <- [planElab pkg]
-      , packageName elab == pn
-      ]
-    binPathFor elab = InstallDirs.bindir (elabInstallDirs elab) </> unUnqualComponentName exeName <.> exeExtension (pkgConfigPlatform shared)
-    exact = [binPathFor elab | elab <- candidates, elabComponentName elab == Just (CExeName exeName)]
-    fallback = [binPathFor elab | elab <- candidates]
+    inStore' = [unit | unit <- planUnits plan, unitStyle unit == Just Global, packageName (unitPackageId unit) == pn]
 
 inStore :: Maybe FilePath -> Bool
 inStore = maybe False ("cabal-store" `isPrefixOf`)

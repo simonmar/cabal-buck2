@@ -18,6 +18,7 @@
 module Distribution.Client.Buck2.Toolchain
   ( Toolchain (..)
   , findToolchain
+  , readGhcInfo
   , chooseCompilers
   , cxxCompilerFor
   , linkToolchain
@@ -42,12 +43,8 @@ import System.Directory
   , removePathForcibly
   )
 import System.FilePath (hasTrailingPathSeparator, isAbsolute, takeDirectory, takeFileName, (</>))
-import System.Process (readProcessWithExitCode)
+import System.Process (readProcess, readProcessWithExitCode)
 
-import Distribution.Simple.Compiler (Compiler (compilerProperties))
-import Distribution.Simple.Program.Builtin (ghcPkgProgram, ghcProgram, haddockProgram, hsc2hsProgram)
-import Distribution.Simple.Program.Db (ProgramDb, lookupProgram)
-import Distribution.Simple.Program.Types (Program (programName), programPath)
 import Distribution.Simple.Utils (die')
 
 -- | Each tool, by its role: the absolute path that was found for it, or, if
@@ -82,15 +79,16 @@ findToolchain
   -> Map String FilePath
   -- ^ The program locations the user gave (@--with-PROG@, or the
   -- @program-locations@ of the project file), by program name.
-  -> ProgramDb
-  -- ^ The compiler's configured programs.
-  -> Compiler
+  -> Map String FilePath
+  -- ^ The paths of the programs that cabal configured, by name.
+  -> Map String String
+  -- ^ What @ghc --info@ says (see 'readGhcInfo').
   -> IO Toolchain
-findToolchain verbosity userPaths progdb compiler = do
-  ghc <- maybe (die' verbosity "cabal buck2: no 'ghc' program configured for this project - internal error.") canonicalizePath (configured ghcProgram)
-  ghcPkg <- haskellTool ghcPkgProgram ("ghc-pkg-" ++ ghcVersion)
-  hsc2hs <- haskellTool hsc2hsProgram ("hsc2hs-" ++ ghcVersion)
-  haddock <- haskellTool haddockProgram "haddock"
+findToolchain verbosity userPaths programs ghcInfo = do
+  ghc <- maybe (die' verbosity "cabal buck2: no 'ghc' program configured for this project - internal error.") canonicalizePath (Map.lookup "ghc" programs)
+  ghcPkg <- haskellTool "ghc-pkg" ("ghc-pkg-" ++ ghcVersion)
+  hsc2hs <- haskellTool "hsc2hs" ("hsc2hs-" ++ ghcVersion)
+  haddock <- haskellTool "haddock" "haddock"
   -- Cabal has a g++ program, but no way for the user to give its location
   -- (no --with-g++, and g++-location isn't a valid field name), so the C++
   -- compiler that goes with the user's C compiler is found by its name.
@@ -117,14 +115,13 @@ findToolchain verbosity userPaths progdb compiler = do
       , tcCcType = ccType
       }
   where
-    prop k = Map.lookup k (compilerProperties compiler)
+    prop k = Map.lookup k ghcInfo
     ghcVersion = fromMaybe "" (prop "Project version")
-    configured prog = programPath <$> lookupProgram prog progdb
     -- The user's location for the tool, else Cabal's, else the name it was
     -- looked for by before (on the PATH, when the build runs).
-    haskellTool prog fallback = case Map.lookup (programName prog) userPaths of
+    haskellTool name fallback = case Map.lookup name userPaths of
       Just path -> resolve path
-      Nothing -> return (fromMaybe fallback (configured prog))
+      Nothing -> return (Map.findWithDefault fallback name programs)
     -- A name without a directory is looked for on the PATH, as Cabal does.
     -- If it isn't found, it is left to be looked for when the build runs:
     -- a tool that a project never uses (a C++ compiler, say) is no reason
@@ -133,6 +130,15 @@ findToolchain verbosity userPaths progdb compiler = do
       | isAbsolute path = return path
       | any (`elem` "/\\") path || hasTrailingPathSeparator path = makeAbsolute path
       | otherwise = fromMaybe path <$> findExecutable path
+
+-- | What @ghc --info@ says about the compiler: its version, the C compiler
+-- that it is configured with, where its global package db is, and so on.
+readGhcInfo :: FilePath -> IO (Map String String)
+readGhcInfo ghc = do
+  out <- readProcess ghc ["--info"] ""
+  case reads out of
+    [(pairs, rest)] | all isSpace rest -> return (Map.fromList pairs)
+    _ -> fail ("cabal buck2: can't read the output of " ++ ghc ++ " --info")
 
 -- | Which C compiler, C++ compiler and linker to use, given the user's C
 -- compiler and the C++ compiler that goes with it (see 'cxxCompilerFor'), and

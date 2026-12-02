@@ -25,16 +25,15 @@ import System.Exit (ExitCode (..))
 import System.FilePath (isExtensionOf, takeFileName, (</>))
 import System.Process (readProcessWithExitCode)
 
-import Distribution.Simple.Compiler (Compiler, compilerProperties)
 import Distribution.Utils.MD5 (md5, showMD5)
 
--- | The fingerprint of a GHC installation, given its global package db (the
--- @package.conf.d@ directory).
-ghcFingerprint :: Compiler -> FilePath -> IO String
-ghcFingerprint compiler globalDb = do
+-- | The fingerprint of a GHC installation, given what @ghc --info@ says and
+-- its global package db (the @package.conf.d@ directory).
+ghcFingerprint :: Map String String -> FilePath -> IO String
+ghcFingerprint ghcInfo globalDb = do
   names <- filter ("conf" `isExtensionOf`) <$> listDirectory globalDb
   confs <- mapM (\n -> (,) n <$> BS8.readFile (globalDb </> n)) names
-  return (fingerprintOf (compilerProperties compiler) confs)
+  return (fingerprintOf ghcInfo confs)
 
 -- | The fingerprint is made of the GHC version, target platform and source
 -- commit, which make it readable, and a hash of everything that identifies the
@@ -91,13 +90,14 @@ fingerprintOf props confs =
 -- that buck2 runs for C and C++ (see "Distribution.Client.Buck2.Toolchain"),
 -- the C library, and the C++ standard library the compiler would link.
 ccFingerprint
-  :: Compiler
+  :: Map String String
+  -- ^ What @ghc --info@ says.
   -> [(String, FilePath)]
   -- ^ The tools that buck2 runs, by role (which, unlike their paths, are the
   -- same wherever they are installed).
   -> IO String
-ccFingerprint compiler buck2Tools = do
-  let ghcCC = Map.findWithDefault "gcc" "C compiler command" (compilerProperties compiler)
+ccFingerprint ghcInfo buck2Tools = do
+  let ghcCC = Map.findWithDefault "gcc" "C compiler command" ghcInfo
       tools = ordNubOn id [ghcCC, "cc", "c++", "g++", "ld"]
   versions <- mapM (\t -> (,) t <$> firstLine ["--version"] t) tools
   buck2Versions <- mapM (\(role, t) -> (,) role <$> firstLine ["--version"] t) buck2Tools

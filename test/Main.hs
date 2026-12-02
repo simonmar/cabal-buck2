@@ -30,7 +30,7 @@ import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
-import System.Process (CreateProcess (..), callProcess, getCurrentPid, proc, readCreateProcessWithExitCode, readProcess)
+import System.Process (CreateProcess (..), getCurrentPid, proc, readCreateProcessWithExitCode, readProcess)
 
 import Distribution.Client.Buck2.Cache (cacheBlock, spliceBlock)
 import Distribution.Client.Buck2.Fingerprint (ccFingerprintOf, fingerprintOf)
@@ -555,38 +555,34 @@ basic project = do
   ab "out = 'cabal_macros.h'" autogenBuck
   ab "out = 'Main.hs'" autogenBuck
 
--- | Make a repository of the packages in the project's @dep@ directory, which is
--- the only one used, and a @cabal.project@ for the project's @app@ package.
-localRepository :: Project -> [String] -> IO ()
-localRepository project names = do
-  let dir = projectDir project
-  createDirectoryIfMissing True (dir </> "repo")
-  forM_ names $ \name ->
-    callProcess "tar" ["-C", dir </> "dep", "-czf", dir </> "repo" </> (name ++ ".tar.gz"), name]
-  writeFile (dir </> "cabal.project") $
-    unlines ["packages: app", "repository localrepo", "  url: file+noindex://" ++ dir </> "repo", "active-repositories: localrepo"]
+-- | Write a @cabal.project@ whose packages are the project's @app@ package and
+-- the packages with the given names in its @dep@ directory.
+withDependencies :: Project -> [String] -> IO ()
+withDependencies project names =
+  writeFile (projectDir project </> "cabal.project") $
+    unlines ["packages: " ++ unwords ("app" : ["dep" </> name | name <- names]), "active-repositories: :none"]
 
--- | @--source-deps@ unpacks the dependencies (here one package from a local
--- repository) under @dist-newstyle/src@ and generates their targets like
--- those of the project's own packages; without it they are left to the cabal
--- store, and what an earlier run generated for them is removed.
+-- | A dependency that is a package of the project gets targets like any other
+-- package of the project. @--source-deps@, which builds the dependencies from
+-- the store with buck2 too, isn't available yet.
 sourceDeps :: Project -> IO ()
 sourceDeps project = do
-  let dir = projectDir project
-  localRepository project ["dep-1.0"]
+  withDependencies project ["dep-1.0"]
+  (code, failed) <- runBuck2 project ["--source-deps"]
+  when (code == ExitSuccess) $ failure "--source-deps was accepted"
+  assertContains "error" "--source-deps isn't available yet" failed
 
-  -- With the dependency already in the store, from a run without the flag.
-  _ <- buck2 project []
-  _ <- buck2 project ["--source-deps"]
-  let depBzlPath = "dist-newstyle" </> "src" </> "dep-1.0" </> "BUCK.cabal.bzl"
+  out <- buck2 project ["--keep-going"]
+  assertContains "warning" "skipping library bench-lib (js-sources aren't supported)" out
+  let depBzlPath = "dep" </> "dep-1.0" </> "BUCK.cabal.bzl"
   depBzl <- readIn project depBzlPath
   assertContains depBzlPath "'name': 'dep'" depBzl
   assertContains depBzlPath "'version': '1.0'" depBzl
   -- ... but not where it is (the 'dir' of its data files is something else).
   assertContains depBzlPath "'version': '1.0',\n    }," depBzl
-  -- Where it is, is in packages.bzl, with the packages of the project.
+  -- Where it is, is in packages.bzl.
   packages <- readIn project ("cabal-buck2" </> "packages.bzl")
-  assertContains "cabal-buck2/packages.bzl" "'dep': 'dist-newstyle/src/dep-1.0'," packages
+  assertContains "cabal-buck2/packages.bzl" "'dep': 'dep/dep-1.0'," packages
   -- dep has data-files, so dep needs them, and so does app, which depends on
   -- dep and so may run dep's code.
   assertContains "cabal-buck2/packages.bzl" "DATA_PACKAGES = {\n    'app': [\n        'dep',\n    ],\n    'dep': [\n        'dep',\n    ],\n}" packages
@@ -603,13 +599,6 @@ sourceDeps project = do
   assertContains "app/BUCK.cabal.bzl" "'Parser': 'Parser.ly'" appBzl
   assertContains "app/BUCK.cabal.bzl" "'package': 'dep'," appBzl
   assertNotContains "app/BUCK.cabal.bzl" "'dir'" appBzl
-
-  -- Without the flag the dependency is the store's again.
-  _ <- buck2 project []
-  removed <- not <$> doesDirectoryExist (dir </> "dist-newstyle" </> "src" </> "dep-1.0")
-  unless removed $ failure "dist-newstyle/src/dep-1.0 should have been removed"
-  appBzl' <- readIn project ("app" </> "BUCK.cabal.bzl")
-  assertNotContains "app/BUCK.cabal.bzl" "dist-newstyle/src/dep-1.0" appBzl'
 
 -- | @reexported-modules@: a module re-exported from another package (by name
 -- or found in a dependency, renamed or not) or from another library of the
@@ -740,36 +729,30 @@ buck2UnpackTest project = do
 -- is not done: it, and what depends on it, can't be built.
 customSetup :: Project -> IO ()
 customSetup project = do
-  localRepository project ["custom-dep-0.1"]
-  (code, failed) <- runBuck2 project ["--source-deps"]
+  withDependencies project ["custom-dep-0.1"]
+  let depBzlPath = "dep" </> "custom-dep-0.1" </> "BUCK.cabal.bzl"
+  (code, failed) <- runBuck2 project []
   when (code == ExitSuccess) $ failure "a package with build-type: Custom was accepted"
   assertContains "error" "custom-dep" failed
   assertContains "error" "build-type: Custom" failed
   assertContains "error" "--keep-going" failed
 
-  out <- buck2 project ["--source-deps", "--keep-going"]
+  out <- buck2 project ["--keep-going"]
   assertContains "warning" "build-type: Custom" out
   assertContains "warning" "skipping executable app" out
-  depBzl <- readIn project ("dist-newstyle" </> "src" </> "custom-dep-0.1" </> "BUCK.cabal.bzl")
+  depBzl <- readIn project depBzlPath
   assertNotContains "custom-dep BUCK.cabal.bzl" "'kind': 'library'" depBzl
 
   -- With --enable-custom-setup it is built as if it had build-type: Simple,
   -- and the module its Setup.hs would generate is left to the project.
-  translated <- buck2 project ["--source-deps", "--enable-custom-setup"]
+  translated <- buck2 project ["--enable-custom-setup"]
   assertContains "warning" "custom-dep-0.1 as if it had build-type: Simple" translated
   assertNotContains "output" "skipping" translated
-  translatedBzl <- readIn project ("dist-newstyle" </> "src" </> "custom-dep-0.1" </> "BUCK.cabal.bzl")
+  translatedBzl <- readIn project depBzlPath
   assertContains "custom-dep BUCK.cabal.bzl" "'kind': 'library'" translatedBzl
   assertContains "custom-dep BUCK.cabal.bzl" "'Custom.Generated': {\n                    'provided': True," translatedBzl
   appBzl <- readIn project ("app" </> "BUCK.cabal.bzl")
   assertContains "app BUCK.cabal.bzl" "'kind': 'executable'" appBzl
-
-  -- A build without --source-deps puts custom-dep in the store, so the plan
-  -- has it as installed. With --source-deps it must still be translated.
-  _ <- buck2 project ["--enable-custom-setup"]
-  fromStore <- buck2 project ["--source-deps", "--enable-custom-setup"]
-  assertContains "warning" "custom-dep-0.1 as if it had build-type: Simple" fromStore
-  assertNotContains "output" "skipping" fromStore
 
 -- | A project's @cabal-buck2.bzl@, with its overrides and defaults for the
 -- generated targets, is loaded by @packages.bzl@. Whichever of them the

@@ -100,9 +100,13 @@ There are a few [limitations](#limitations), however.
 You can run `cabal buck2` in a project or a single Cabal package. It
 does the following:
 
-1. Solves the `build-depends` constraints of your package(s) and
-   builds all the dependencies, much like `cabal build all --only-dependencies`
-   would.
+1. Solves the `build-depends` constraints of your package(s), builds
+   all the dependencies, and configures your packages without building
+   them, much like `cabal build all --only-configure --enable-build-info`
+   would. When Cabal configures a package, it writes a description of
+   each component (`build-info.json`) and the files it generates for the
+   component, such as `Paths_<pkg>.hs` and `cabal_macros.h`. `cabal
+   buck2` reads these.
 
 2. Generates some files, notably:
 
@@ -473,6 +477,10 @@ Things to know:
   summary line shows how many actions were cache hits.
 
 # Building the dependencies with buck2
+
+**`--source-deps` isn't available in this version.** It needs cabal to
+configure the packages of the store without building them, which it can't
+do yet.
 
 By default the dependencies of your packages are built by `cabal`, into its
 store, and Buck2 uses them from there. With `--source-deps` Buck2 builds them

@@ -191,20 +191,18 @@ library
   default-extensions: TypeOperators, NoImportQualifiedPost
   exposed-modules:
     Distribution.Client.CmdBuck2
-    Distribution.Client.Buck2.BuildDependencies
     Distribution.Client.Buck2.Cache
     Distribution.Client.Buck2.Configure
     Distribution.Client.Buck2.Fingerprint
     Distribution.Client.Buck2.Flags
     Distribution.Client.Buck2.Generate
     Distribution.Client.Buck2.LocalPackages
+    Distribution.Client.Buck2.Plan
     Distribution.Client.Buck2.Prebuilt
-    Distribution.Client.Buck2.Schedule
     Distribution.Client.Buck2.Setup
     Distribution.Client.Buck2.Spec
     Distribution.Client.Buck2.Starlark
     Distribution.Client.Buck2.Toolchain
-    Distribution.Client.Buck2.Unpack
     Distribution.Client.Buck2.Version
     Distribution.Client.Buck2.Write
   other-modules:
@@ -212,7 +210,7 @@ library
   autogen-modules:
     Paths_cabal_buck2
   build-depends:
-    , async         >=2.2.6 && <2.3
+    , aeson         >=2.0 && <2.3
     , base          >=4.17 && <4.24
     , bytestring    >=0.11.5 && <0.13
     , Cabal         ==3.19.*
@@ -223,7 +221,6 @@ library
     , directory     >=1.3.8 && <1.4
     , filepath      >=1.4 && <1.6
     , process       >=1.6 && <1.7
-    , stm           >=2.5.1 && <2.6
     , text          >=2.0 && <2.2
 
 executable cabal-buck2

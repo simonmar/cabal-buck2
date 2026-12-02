@@ -18,14 +18,12 @@ import Distribution.PackageDescription
   ( libName
   , pkgBuildableComponents
   )
-import Distribution.Simple.InstallDirs (PathTemplate)
 import Distribution.Types.Component (Component (CLib))
-import Distribution.Types.ComponentName (ComponentName)
-import Distribution.Types.LocalBuildInfo (LocalBuildInfo)
 import Distribution.Types.PackageName (PackageName)
 
 import Distribution.Simple.Utils (die', notice, warn)
 
+import Distribution.Client.Buck2.Configure (ConfiguredComponents)
 import Distribution.Client.Buck2.Generate
 import Distribution.Client.Buck2.LocalPackages (BuiltPackage (..), packagesWithData, rootRelativeDir)
 import Distribution.Client.Buck2.Spec
@@ -49,8 +47,8 @@ import Distribution.Client.Buck2.Version (cabalBuck2Version)
 --   * @cabal-buck2\/autogen\/BUCK@ (see 'writeAutogenBuck') has
 --     @export_file()@ rules for the autogen files, so they can be
 --     easily referenced from anywhere else.
-writeAllPackages :: Verbosity -> FilePath -> Map (PackageName, ComponentName) LocalBuildInfo -> Set String -> Map (PackageName, ComponentName) [PathTemplate] -> [BuiltPackage] -> Bool -> IO ()
-writeAllPackages verbosity projectRoot componentLBIs externalBuildTools projectTestOptions pkgs keepGoing = do
+writeAllPackages :: Verbosity -> FilePath -> ConfiguredComponents -> Set String -> [BuiltPackage] -> Bool -> IO ()
+writeAllPackages verbosity projectRoot configuredComponents externalBuildTools pkgs keepGoing = do
   sources <- traverse (\pkg -> Set.fromList <$> filterM (doesFileExist . (bpDir pkg </>)) (sourceCandidates (bpDescription pkg))) pkgs
   let generateAll skipped = [generate skipped pkg srcs | (pkg, srcs) <- zip pkgs sources]
       -- A library without a rule makes the components that depend on it
@@ -75,7 +73,7 @@ writeAllPackages verbosity projectRoot componentLBIs externalBuildTools projectT
   traverse_ (writeOnePackage verbosity projectRoot) results
   where
     generate skipped pkg srcs =
-      generatePackageTargets localIndex projectRoot componentLBIs externalBuildTools projectTestOptions srcs skipped (bpInProject pkg) (bpCustomSetup pkg) (bpDescription pkg)
+      generatePackageTargets localIndex projectRoot configuredComponents externalBuildTools srcs skipped (bpInProject pkg) (bpCustomSetup pkg) (bpDescription pkg)
 
     librariesWithoutRule pkg (targets, _) =
       [ (packageName desc, libName lib)
