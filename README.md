@@ -660,13 +660,19 @@ also applies to dependencies when `--source-deps` is being used.  As
 with other unsupported features, you can use `--keep-going` to just
 skip all the affected packages.
 
-If a package's `Setup.hs` isn't needed by your build, or what it
-does can be done some other way, `--enable-custom-setup` builds it as
-if it had `build-type: Simple` (or `Configure`, if it has a
-`configure` script). The modules that its `Setup.hs` would generate
-(its `autogen-modules`) must then be given by the project, in the
-overrides of the component (see [Customising the build](#customising-the-build)),
-for example
+If what a package's `Setup.hs` does when the package is built isn't
+needed by your build, or can be done some other way,
+`--enable-custom-setup` builds the package with buck2 anyway.
+
+The package's `Setup.hs` is still run to configure the package, and
+it has to be built with the same release of Cabal as `cabal-buck2`,
+so `cabal-buck2` adds a solver constraint to ensure that, as it does
+for `build-type: Hooks`. The `Setup.hs` has to use Cabal's own
+configure step, because that is what writes the `build-info.json`
+that `cabal-buck2` reads. Its build step isn't run, so the modules
+that it would generate (its `autogen-modules`) must be given by the
+project, in the overrides of the component (see
+[Customising the build](#customising-the-build)), for example
 
 ```
 OVERRIDES = {

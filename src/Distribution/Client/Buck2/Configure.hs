@@ -14,8 +14,7 @@
 module Distribution.Client.Buck2.Configure
   ( configureFlags
   , configureProject
-  , configureProjectCustomSetup
-  , ConfiguredProject (..)
+  , customPackages
   , ConfiguredComponent (..)
   , ConfiguredComponents
   , ConfiguredReexport (..)
@@ -28,7 +27,6 @@ import Prelude ()
 import Data.Aeson ((.:), (.:?))
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.Types as Aeson
-import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 import qualified Data.Text as T
@@ -38,26 +36,15 @@ import System.IO (readFile')
 
 import Distribution.Client.CmdBuild (BuildFlags (buildOnlyConfigure), defaultBuildFlags)
 import qualified Distribution.Client.CmdBuild as CmdBuild
-import Distribution.Client.CmdErrorMessages (reportTargetProblems)
-import Distribution.Client.DistDirLayout (DistDirLayout (distUnpackedSrcDirectory))
-import qualified Distribution.Client.InstallPlan as InstallPlan
 import Distribution.Client.NixStyleOptions (NixStyleFlags (..))
-import Distribution.Client.ProjectOrchestration
-import Distribution.Client.ProjectPlanning hiding (pruneInstallPlanToTargets)
-import Distribution.Client.ProjectPlanning.Types
-  ( SetupCliVersion (InternalCabalLib)
-  , SetupScriptStyle (SetupNonCustomInternalLib)
-  )
 import Distribution.Client.Setup (ConfigExFlags (configExConstraints), GlobalFlags)
 import Distribution.Client.Targets (UserConstraint (..), UserConstraintScope (..))
-import Distribution.Client.Types.PackageLocation (PackageLocation (LocalUnpackedPackage))
 import Distribution.Solver.Types.ConstraintSource (ConstraintSource (ConstraintSourceUnknown))
 import Distribution.Solver.Types.PackageConstraint (PackageProperty (PackagePropertyVersion))
-import qualified Distribution.Compat.Graph as Graph
 
 import Distribution.Compiler (PerCompilerFlavor (..))
 import Distribution.ModuleName (ModuleName)
-import Distribution.Package (PackageName, mkPackageName, packageId, packageName)
+import Distribution.Package (PackageId, PackageName, mkPackageName, packageName)
 import Distribution.PackageDescription (PackageDescription)
 import qualified Distribution.PackageDescription as PD
 import Distribution.Simple.Compiler (unknownCompilerInfo)
@@ -67,6 +54,7 @@ import Distribution.Simple.InstallDirs (InstallDirs (prefix), PathTemplateVariab
 import Distribution.Simple.PreProcess (platformDefines')
 import Distribution.Simple.Utils (cabalVersion, die', notice, ordNub, warn)
 import Distribution.Types.Component (Component (..), componentName)
+import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.DumpBuildInfo (DumpBuildInfo (DumpBuildInfo))
 import Distribution.Types.LibraryName (LibraryName (LMainLibName))
 import Distribution.Types.UnitId (UnitId, mkLegacyUnitId, mkUnitId)
@@ -112,16 +100,12 @@ data ConfiguredReexport = ConfiguredReexport
 -- configured, because the build plan doesn't include it.
 type ConfiguredComponents = Map (PackageName, ComponentName) ConfiguredComponent
 
--- | What 'configureProject' did.
-newtype ConfiguredProject = ConfiguredProject
-  { cpCustomSetups :: Set PackageId
-  -- ^ The packages that @--enable-custom-setup@ changed the build type of.
-  }
-
 -- | The flags of @cabal buck2@, changed so that @cabal build@ writes what
 -- the buck2 build needs. They turn on @--enable-build-info@, give the
 -- packages that are built in place the prefix @/cabal-buck2@ unless the user
--- gave one, and constrain @Cabal-hooks@ as 'hooksConstraint' describes.
+-- gave one, and constrain @Cabal-hooks@ as 'setupConstraint' describes. With
+-- @--enable-custom-setup@, they constrain the @Cabal@ of each @Setup.hs@ in
+-- the same way.
 --
 -- A package's @Paths_\<pkg\>@ module has paths under its prefix baked into
 -- it. The default prefix depends on the user's home directory, so with it
@@ -131,31 +115,42 @@ newtype ConfiguredProject = ConfiguredProject
 -- environment variable. Neither the build info nor the prefix of an in-place
 -- package is part of the hash of any package in the store, so neither of
 -- them changes the store.
-configureFlags :: NixStyleFlags a -> NixStyleFlags a
-configureFlags flags =
+configureFlags
+  :: Bool
+  -- ^ @--enable-custom-setup@
+  -> NixStyleFlags a
+  -> NixStyleFlags a
+configureFlags customSetup flags =
   flags
     { configFlags =
         config
           { configDumpBuildInfo = toFlag DumpBuildInfo
           , configInstallDirs = dirs{prefix = toFlag (toPathTemplate "/cabal-buck2") <> prefix dirs}
           }
-    , configExFlags = configEx{configExConstraints = configExConstraints configEx ++ [hooksConstraint]}
+    , configExFlags = configEx{configExConstraints = configExConstraints configEx ++ constraints}
     }
   where
+    constraints = setupConstraint "Cabal-hooks" : [setupConstraint "Cabal" | customSetup]
     config = configFlags flags
     dirs = configInstallDirs config
     configEx = configExFlags flags
 
--- | A package with a @Hooks@ build type is configured by a hooks executable,
--- which is built with the Cabal-hooks of the package's @setup-depends@. The
--- @build-info.json@ that it writes has what @cabal buck2@ needs only if its
--- Cabal is the same release as the one that @cabal buck2@ was built with.
--- So that a package can allow older releases (to be usable with older
--- versions of cabal), it is solved for with this one.
-hooksConstraint :: (UserConstraint, ConstraintSource)
-hooksConstraint =
+-- | A constraint that the given package is the release of Cabal that
+-- @cabal buck2@ was built with, wherever it is in the @setup-depends@ of a
+-- package.
+--
+-- A package with a @Hooks@ build type is configured by a hooks executable,
+-- which is built with the Cabal-hooks of the package's @setup-depends@. A
+-- package with a @Custom@ build type is configured by its @Setup.hs@, which
+-- is built with the Cabal of its @setup-depends@. The @build-info.json@ that
+-- either of them writes has what @cabal buck2@ needs only if it was built
+-- with the same release of Cabal as @cabal buck2@. A package can allow older
+-- releases, so that it can be used with older versions of cabal, but it is
+-- solved for with this one.
+setupConstraint :: String -> (UserConstraint, ConstraintSource)
+setupConstraint name =
   ( UserConstraint
-      (UserAnySetupQualifier (mkPackageName "Cabal-hooks"))
+      (UserAnySetupQualifier (mkPackageName name))
       (PackagePropertyVersion (intersectVersionRanges (orLaterVersion release) (earlierVersion (alterVersion (\v -> take 1 v ++ [v !! 1 + 1]) release))))
   , ConstraintSourceUnknown
   )
@@ -166,92 +161,14 @@ hooksConstraint =
 -- running @cabal build --only-configure@. Every package that buck2 builds
 -- from source is configured, but none of them is built. The flags must have
 -- been through 'configureFlags'.
-configureProject :: Verbosity -> NixStyleFlags a -> [String] -> GlobalFlags -> IO ConfiguredProject
+configureProject :: Verbosity -> NixStyleFlags a -> [String] -> GlobalFlags -> IO ()
 configureProject verbosity flags targetStrings globalFlags = do
   notice verbosity "cabal buck2: building dependencies and configuring packages"
   CmdBuild.buildAction flags{extraFlags = defaultBuildFlags{buildOnlyConfigure = toFlag True}} targetStrings globalFlags
-  return ConfiguredProject{cpCustomSetups = mempty}
 
--- | 'configureProject' for @--enable-custom-setup@. The packages with
--- @build-type: Custom@ are configured with the build type that they are
--- built as (see 'translateCustomSetups'). No flag of @cabal build@ can do
--- that, so this runs the steps of @cabal build --only-configure@ itself and
--- changes the plan in between. The context must have been made from flags
--- that have been through 'configureFlags'.
-configureProjectCustomSetup
-  :: Verbosity
-  -> ProjectBaseContext
-  -> [TargetSelector]
-  -> IO ConfiguredProject
-configureProjectCustomSetup verbosity baseCtx targetSelectors = do
-  translatedVar <- newIORef mempty
-  buildCtx <-
-    runProjectPreBuildPhase verbosity baseCtx $ \elaboratedPlan -> do
-      (plan, translated) <- translateCustomSetups verbosity (distDirLayout baseCtx) elaboratedPlan
-      writeIORef translatedVar translated
-      targets <-
-        either (reportTargetProblems verbosity "buck2") return $
-          resolveTargetsFromSolver
-            CmdBuild.selectPackageTargets
-            CmdBuild.selectComponentTarget
-            plan
-            Nothing
-            targetSelectors
-      return (pruneInstallPlanToTargets TargetActionConfigure targets plan, targets)
-  translated <- readIORef translatedVar
-  notice verbosity "cabal buck2: building dependencies and configuring packages"
-  printPlan verbosity baseCtx buildCtx
-  buildOutcomes <- runProjectBuildPhase verbosity baseCtx buildCtx
-  runProjectPostBuildPhase verbosity baseCtx buildCtx buildOutcomes
-  return ConfiguredProject{cpCustomSetups = translated}
-
--- | For @--enable-custom-setup@: the plan, with each package that buck2
--- builds and that has @build-type: Custom@ built as if it had @build-type:
--- Configure@ if it has a @configure@ script, or @Simple@ if not (as Hadrian
--- does), and the packages that are. Their @Setup.hs@ isn't run, so whatever
--- it does is up to the project.
-translateCustomSetups :: Verbosity -> DistDirLayout -> ElaboratedInstallPlan -> IO (ElaboratedInstallPlan, Set PackageId)
-translateCustomSetups verbosity distDirLayout plan = do
-  pkgs <- traverse translate (InstallPlan.toList plan)
-  let translated = Map.fromList (mapMaybe snd pkgs)
-  for_ (Map.toList translated) $ \(pkgId, buildType) ->
-    warn verbosity $
-      "cabal buck2: building "
-        ++ prettyShow pkgId
-        ++ " as if it had build-type: "
-        ++ prettyShow buildType
-        ++ " (--enable-custom-setup), so its Setup.hs isn't run"
-  return (InstallPlan.new (InstallPlan.planIndepGoals plan) (Graph.fromDistinctList (map fst pkgs)), Map.keysSet translated)
-  where
-    translate pkg = case pkg of
-      InstallPlan.Configured elab -> translateElab InstallPlan.Configured elab
-      InstallPlan.Installed elab -> translateElab InstallPlan.Installed elab
-      InstallPlan.PreExisting{} -> return (pkg, Nothing)
-    -- The packages that buck2 builds are those that cabal builds in place
-    -- (see 'Distribution.Client.Buck2.LocalPackages.isBuiltLocally').
-    translateElab con elab
-      | elabBuildStyle elab /= BuildAndInstall
-      , PD.buildType desc == PD.Custom = do
-          let dir = case elabPkgSourceLocation elab of
-                LocalUnpackedPackage d -> d
-                _ -> distUnpackedSrcDirectory distDirLayout (elabPkgSourceId elab)
-          hasConfigure <- doesFileExist (dir </> "configure")
-          let buildType = if hasConfigure then PD.Configure else PD.Simple
-          -- cabal decided how to run the package's setup when it made the
-          -- plan, from its Custom build type. That would run its Setup.hs,
-          -- built with the Cabal of its setup-depends. The package is
-          -- configured with the Cabal library that this program is built
-          -- with instead, as a package with the new build type would be.
-          let elab' =
-                elab
-                  { elabPkgDescription = desc{PD.buildTypeRaw = Just buildType}
-                  , elabSetupScriptStyle = SetupNonCustomInternalLib
-                  , elabSetupScriptCliVersion = InternalCabalLib
-                  }
-          return (con elab', Just (packageId elab, buildType))
-      | otherwise = return (con elab, Nothing)
-      where
-        desc = elabPkgDescription elab
+-- | The packages of the given units that have @build-type: Custom@.
+customPackages :: [Unit] -> Set PackageId
+customPackages units = Set.fromList [unitPackageId unit | unit <- units, unitBuildType unit == Just PD.Custom]
 
 -- | Read what configuring each of the given units produced, as the
 -- description of each of their packages and the configured components.
@@ -261,16 +178,23 @@ translateCustomSetups verbosity distDirLayout plan = do
 -- file. A component that wasn't configured, such as a test-suite when tests
 -- aren't enabled, is in the description with only its name.
 --
--- A package that keeps @build-type: Custom@ is configured by its own
--- @Setup.hs@. Its @Setup.hs@ may be built with an older Cabal, which doesn't
--- write @build-info.json@ when it configures. buck2 doesn't build such a
--- package, so its description has only the names of its components, which
--- come from @plan.json@.
+-- A package with @build-type: Custom@ is configured by its own @Setup.hs@.
+-- Without @--enable-custom-setup@, its @Setup.hs@ may be built with an older
+-- Cabal, which doesn't write @build-info.json@ when it configures. buck2
+-- doesn't build such a package, so its description has only the names of
+-- its components, which come from @plan.json@.
+--
+-- With @--enable-custom-setup@, the @Setup.hs@ is built with this release of
+-- Cabal (see 'setupConstraint'), so it writes @build-info.json@ like any
+-- other package, and buck2 builds the package. Only the configure step of
+-- its @Setup.hs@ is run, so whatever it does when the package is built is up
+-- to the project.
 readConfiguredPackages
   :: Verbosity
   -> Plan
   -> Set PackageId
-  -- ^ The packages that @--enable-custom-setup@ changed the build type of.
+  -- ^ The packages with @build-type: Custom@ that @--enable-custom-setup@
+  -- builds.
   -> [Unit]
   -> IO (Map PackageId PackageDescription, ConfiguredComponents)
 readConfiguredPackages verbosity plan customSetups units = do
@@ -279,11 +203,6 @@ readConfiguredPackages verbosity plan customSetups units = do
   where
     byPackage = Map.fromListWith (flip (++)) [(unitPackageId unit, [unit]) | unit <- units]
 
-    -- plan.json is written before 'translateCustomSetups' changes the
-    -- build type of a package, so it still says @Custom@ for the packages
-    -- that @--enable-custom-setup@ translated. Only the others are
-    -- configured by their own @Setup.hs@, which may not write
-    -- @build-info.json@.
     keepsCustom pkgId pkgUnits =
       any ((== Just PD.Custom) . unitBuildType) pkgUnits && pkgId `Set.notMember` customSetups
 
@@ -302,6 +221,11 @@ readConfiguredPackages verbosity plan customSetups units = do
             (_, file) : _ -> return (jbPackage file)
             [] -> die' verbosity ("cabal buck2: no units for " ++ prettyShow pkgId)
           configured <- traverse (uncurry (configuredComponent mainLibUnit)) comps
+          when (pkgId `Set.member` customSetups) $
+            warn verbosity $
+              "cabal buck2: building "
+                ++ prettyShow pkgId
+                ++ " although it has build-type: Custom (--enable-custom-setup), so its Setup.hs is only run to configure it"
           let desc =
                 (packageDescription pkgId (jpBuildType pkg) (jpComponents pkg) (map (jcComponent . snd) comps))
                   { PD.dataDir = unsafeMakeSymbolicPath (jpDataDir pkg)
@@ -314,7 +238,14 @@ readConfiguredPackages verbosity plan customSetups units = do
       file <- maybe (die' verbosity ("cabal buck2: plan.json doesn't say where the build-info.json of " ++ prettyShow (unitId unit) ++ " is")) return (unitBuildInfo unit)
       exists <- doesFileExist file
       unless exists $
-        die' verbosity ("cabal buck2: configuring " ++ prettyShow (unitPackageId unit) ++ " didn't write " ++ file)
+        die' verbosity $
+          "cabal buck2: configuring "
+            ++ prettyShow (unitPackageId unit)
+            ++ " didn't write "
+            ++ file
+            ++ if unitPackageId unit `Set.member` customSetups
+              then ". Its Setup.hs has to configure the package with Cabal's own configure step."
+              else ""
       either (\err -> die' verbosity ("cabal buck2: can't read " ++ file ++ ": " ++ err)) return
         =<< Aeson.eitherDecodeFileStrict' file
 

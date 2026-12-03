@@ -124,9 +124,8 @@ data BuiltPackage = BuiltPackage
   -- ^ A package of the project, as opposed to a dependency that is built
   -- like one.
   , bpCustomSetup :: Bool
-  -- ^ A package with @build-type: Custom@ that is built as if it didn't
-  -- (see 'Distribution.Client.Buck2.Configure.configureProject'):
-  -- 'bpDescription' has the build type it is built as.
+  -- ^ A package with @build-type: Custom@ that buck2 builds anyway (see
+  -- 'Distribution.Client.Buck2.Configure.readConfiguredPackages').
   }
 
 -- | Every package buck2 builds from source. A package can have one unit for
@@ -136,7 +135,8 @@ builtLocalPackages
   :: Verbosity
   -> DistDirLayout
   -> Set PackageId
-  -- ^ The packages that @--enable-custom-setup@ changed the build type of.
+  -- ^ The packages with @build-type: Custom@ that @--enable-custom-setup@
+  -- builds.
   -> Map PackageId PackageDescription
   -> [Unit]
   -> IO [BuiltPackage]

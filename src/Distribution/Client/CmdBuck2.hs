@@ -68,10 +68,9 @@ import Distribution.Verbosity (normal)
 
 import Distribution.Client.Buck2.Cache (cacheSetting, configureCache)
 import Distribution.Client.Buck2.Configure
-  ( ConfiguredProject (..)
-  , configureFlags
+  ( configureFlags
   , configureProject
-  , configureProjectCustomSetup
+  , customPackages
   , readConfiguredPackages
   )
 import Distribution.Client.Buck2.Flags (Buck2Flags (buck2CustomSetup), buck2FlagOptions, defaultBuck2Flags, dependencyMode)
@@ -136,7 +135,7 @@ buck2Action flags0 extraArgs globalFlags = do
   cache <- either (die' verbosity) return (cacheSetting (extraFlags flags))
 
   withContextAndSelectors verbosity RejectNoTargets Nothing flags targetStrings globalFlags BuildCommand $
-    \targetCtx ctx targetSelectors -> do
+    \targetCtx ctx _ -> do
       baseCtx <- case targetCtx of
         ProjectContext -> return ctx
         GlobalContext -> return ctx
@@ -145,19 +144,17 @@ buck2Action flags0 extraArgs globalFlags = do
       let projectRoot = distProjectRootDirectory (distDirLayout baseCtx)
       ensureBuck2Dir verbosity projectRoot
 
-      configuredProject <-
-        if fromFlagOrDefault False (buck2CustomSetup (extraFlags flags))
-          then configureProjectCustomSetup verbosity baseCtx targetSelectors
-          else configureProject verbosity flags targetStrings globalFlags
+      configureProject verbosity flags targetStrings globalFlags
       plan <- readPlan verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan.json")
       planUnits <- readPlanUnits verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan-targets.json")
       let built = builtLocalUnits mode planUnits plan
-      (descriptions, configured) <- readConfiguredPackages verbosity plan (cpCustomSetups configuredProject) built
+          customSetups = if customSetup then customPackages built else mempty
+      (descriptions, configured) <- readConfiguredPackages verbosity plan customSetups built
 
       ensureBuckconfigAndPackage verbosity projectRoot
       configureCache verbosity projectRoot cache
 
-      localPkgs <- builtLocalPackages verbosity (distDirLayout baseCtx) (cpCustomSetups configuredProject) descriptions built
+      localPkgs <- builtLocalPackages verbosity (distDirLayout baseCtx) customSetups descriptions built
 
       externalBuildTools <-
         generatePrebuilt
@@ -186,7 +183,8 @@ buck2Action flags0 extraArgs globalFlags = do
           , "    buck2 build //... -m opt   # build everything in opt mode"
           ]
   where
-    flags = configureFlags flags0
+    customSetup = fromFlagOrDefault False (buck2CustomSetup (extraFlags flags0))
+    flags = configureFlags customSetup flags0
     targetStrings = ["all"]
     verbosity = cfgVerbosity normal flags
     mode = dependencyMode (extraFlags flags)

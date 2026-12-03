@@ -232,6 +232,8 @@ data Project = Project
   { projectDir :: FilePath
   , runBuck2 :: [String] -> IO (ExitCode, String)
   -- ^ The exit code and the output (stdout and stderr).
+  , runBuck2With :: [(String, String)] -> [String] -> IO (ExitCode, String)
+  -- ^ The same as 'runBuck2', with the given environment variables changed.
   }
 
 runTest :: FilePath -> (String, Project -> IO ()) -> IO Bool
@@ -275,15 +277,16 @@ runTest exe (name, test) = do
           cabalEnv =
             [("CABAL_DIR", cabalDir), ("CABAL_CONFIG", cabalDir </> "config"), ("PKG_CONFIG_PATH", pkgConfigPath)]
               ++ [kv | kv@(k, _) <- env, k `notElem` ["CABAL_DIR", "CABAL_CONFIG", "PKG_CONFIG_PATH"]]
-          run args = do
+          run changed args = do
+            let runEnv = changed ++ [kv | kv@(k, _) <- cabalEnv, k `notElem` map fst changed]
             (code, out, err) <-
               readCreateProcessWithExitCode
-                (proc exe (compilerArgs ++ args)){cwd = Just (dir </> "project"), env = Just cabalEnv}
+                (proc exe (compilerArgs ++ args)){cwd = Just (dir </> "project"), env = Just runEnv}
                 ""
             return (code, out ++ err)
       createDirectoryIfMissing True cabalDir
       writeFile (cabalDir </> "config") ""
-      return Project{projectDir = dir </> "project", runBuck2 = run}
+      return Project{projectDir = dir </> "project", runBuck2 = run [], runBuck2With = run}
     cleanup dir = do
       exists <- doesDirectoryExist dir
       when exists $ removeDirectoryRecursive dir
@@ -743,10 +746,34 @@ customSetup project = do
   depBzl <- readIn project depBzlPath
   assertNotContains "custom-dep BUCK.cabal.bzl" "'kind': 'library'" depBzl
 
-  -- With --enable-custom-setup it is built as if it had build-type: Simple,
-  -- and the module its Setup.hs would generate is left to the project.
-  translated <- buck2 project ["--enable-custom-setup"]
-  assertContains "warning" "custom-dep-0.1 as if it had build-type: Simple" translated
+  -- With --enable-custom-setup it is built anyway, and the module that its
+  -- Setup.hs would generate is left to the project. The Setup.hs has to be
+  -- built with the release of Cabal that cabal-buck2 was built with. Until
+  -- that release is on Hackage, it can only come from a repository that the
+  -- tests don't have. So this part of the test only runs when
+  -- $CABAL_BUCK2_TEST_SETUP_CONFIG names a cabal config file whose
+  -- repositories have that release of Cabal and what it depends on, for
+  -- example a local no-index repository of tarballs made with `cabal sdist`
+  -- in the cabal checkout, together with Hackage.
+  setupConfig <- lookupEnv "CABAL_BUCK2_TEST_SETUP_CONFIG"
+  case setupConfig of
+    Nothing ->
+      putStrLn "  custom-setup: skipping --enable-custom-setup, because $CABAL_BUCK2_TEST_SETUP_CONFIG isn't set"
+    Just config -> do
+      configPath <- makeAbsolute config
+      -- The project's repositories are left on, so that the config's are
+      -- used.
+      writeFile (projectDir project </> "cabal.project") "packages: app dep/custom-dep-0.1\n"
+      (translatedCode, translated) <- runBuck2With project [("CABAL_CONFIG", configPath)] ["--enable-custom-setup"]
+      when (translatedCode /= ExitSuccess) $ failure ("cabal-buck2 --enable-custom-setup failed:\n" ++ translated)
+      customSetupBuilt project translated
+
+-- | The checks of 'customSetup' for a package with build-type: Custom that is
+-- built with --enable-custom-setup.
+customSetupBuilt :: Project -> String -> IO ()
+customSetupBuilt project translated = do
+  let depBzlPath = "dep" </> "custom-dep-0.1" </> "BUCK.cabal.bzl"
+  assertContains "warning" "custom-dep-0.1 although it has build-type:" translated
   assertNotContains "output" "skipping" translated
   translatedBzl <- readIn project depBzlPath
   assertContains "custom-dep BUCK.cabal.bzl" "'kind': 'library'" translatedBzl
