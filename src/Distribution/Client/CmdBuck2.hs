@@ -47,14 +47,9 @@ import Distribution.Client.NixStyleOptions
   , defaultNixStyleFlags
   , nixStyleOptions
   )
-import Distribution.Client.ProjectConfig (PackageConfig (..), ProjectConfig (..), ProjectConfigShared (..))
+import Distribution.Client.ProjectConfig (PackageConfig (..), ProjectConfig (..))
 import Distribution.Client.ProjectConfig.Types (MapLast (getMapLast))
 import Distribution.Client.ProjectOrchestration
-import Distribution.Client.Targets (UserConstraint (..), UserConstraintScope (..))
-import Distribution.Solver.Types.ConstraintSource (ConstraintSource (ConstraintSourceUnknown))
-import Distribution.Solver.Types.PackageConstraint (PackageProperty (PackagePropertyVersion))
-import Distribution.Types.PackageName (mkPackageName)
-import Distribution.Version (alterVersion, earlierVersion, intersectVersionRanges, orLaterVersion)
 import Distribution.Client.ScriptUtils
   ( AcceptNoTargets (..)
   , TargetContext (..)
@@ -68,11 +63,17 @@ import Distribution.Client.Setup
 
 import Distribution.Simple.Command (CommandUI (..), usageAlternatives)
 import Distribution.Simple.Flag (fromFlagOrDefault)
-import Distribution.Simple.Utils (cabalVersion, die', notice)
+import Distribution.Simple.Utils (die', notice)
 import Distribution.Verbosity (normal)
 
 import Distribution.Client.Buck2.Cache (cacheSetting, configureCache)
-import Distribution.Client.Buck2.Configure (ConfiguredProject (..), configureProject, readConfiguredPackages)
+import Distribution.Client.Buck2.Configure
+  ( ConfiguredProject (..)
+  , configureFlags
+  , configureProject
+  , configureProjectCustomSetup
+  , readConfiguredPackages
+  )
 import Distribution.Client.Buck2.Flags (Buck2Flags (buck2CustomSetup), buck2FlagOptions, defaultBuck2Flags, dependencyMode)
 import Distribution.Client.Buck2.LocalPackages
   ( DependencyMode (DependenciesFromSource)
@@ -117,24 +118,6 @@ buck2Command =
     , commandOptions = nixStyleOptions buck2FlagOptions
     }
 
--- | A package with a @Hooks@ build type is configured by a hooks executable,
--- which is built with the Cabal-hooks of the package's @setup-depends@. The
--- @build-info.json@ that it writes has what @cabal buck2@ needs only if its
--- Cabal is the same release as the one that @cabal buck2@ was built with.
--- So that a package can allow older releases (to be usable with older
--- versions of cabal), it is solved for with this one.
-withHooksConstraint :: ProjectBaseContext -> ProjectBaseContext
-withHooksConstraint ctx =
-  ctx{projectConfig = projectConfig ctx <> mempty{projectConfigShared = mempty{projectConfigConstraints = [constraint]}}}
-  where
-    constraint =
-      ( UserConstraint
-          (UserAnySetupQualifier (mkPackageName "Cabal-hooks"))
-          (PackagePropertyVersion (intersectVersionRanges (orLaterVersion release) (earlierVersion (alterVersion (\v -> take 1 v ++ [v !! 1 + 1]) release))))
-      , ConstraintSourceUnknown
-      )
-    release = alterVersion (take 2) cabalVersion
-
 -- | The program locations that the user gave (@--with-PROG@, or the
 -- @program-locations@ of the project file), by program name: for the local
 -- packages, else for all of them.
@@ -145,16 +128,16 @@ userProgramPaths config =
 
 -- | Implement @cabal buck2@
 buck2Action :: NixStyleFlags Buck2Flags -> [String] -> GlobalFlags -> IO ()
-buck2Action flags extraArgs globalFlags = do
+buck2Action flags0 extraArgs globalFlags = do
   unless (null extraArgs) $
     die' verbosity ("'cabal buck2' doesn't take any extra arguments: " ++ unwords extraArgs)
   when (mode == DependenciesFromSource) $
     die' verbosity "cabal buck2: --source-deps isn't available yet: it needs cabal to configure the packages of the store without building them"
   cache <- either (die' verbosity) return (cacheSetting (extraFlags flags))
 
-  withContextAndSelectors verbosity RejectNoTargets Nothing flags ["all"] globalFlags BuildCommand $
+  withContextAndSelectors verbosity RejectNoTargets Nothing flags targetStrings globalFlags BuildCommand $
     \targetCtx ctx targetSelectors -> do
-      baseCtx <- withHooksConstraint <$> case targetCtx of
+      baseCtx <- case targetCtx of
         ProjectContext -> return ctx
         GlobalContext -> return ctx
         ScriptContext path exemeta -> updateContextAndWriteProjectFile ctx path exemeta
@@ -163,11 +146,9 @@ buck2Action flags extraArgs globalFlags = do
       ensureBuck2Dir verbosity projectRoot
 
       configuredProject <-
-        configureProject
-          verbosity
-          (fromFlagOrDefault False (buck2CustomSetup (extraFlags flags)))
-          baseCtx
-          targetSelectors
+        if fromFlagOrDefault False (buck2CustomSetup (extraFlags flags))
+          then configureProjectCustomSetup verbosity baseCtx targetSelectors
+          else configureProject verbosity flags targetStrings globalFlags
       plan <- readPlan verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan.json")
       planUnits <- readPlanUnits verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan-targets.json")
       let built = builtLocalUnits mode planUnits plan
@@ -205,5 +186,7 @@ buck2Action flags extraArgs globalFlags = do
           , "    buck2 build //... -m opt   # build everything in opt mode"
           ]
   where
+    flags = configureFlags flags0
+    targetStrings = ["all"]
     verbosity = cfgVerbosity normal flags
     mode = dependencyMode (extraFlags flags)

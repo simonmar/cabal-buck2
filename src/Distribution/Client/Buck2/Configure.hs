@@ -12,7 +12,9 @@
 -- description of each package and a 'ConfiguredComponent' for each
 -- component.
 module Distribution.Client.Buck2.Configure
-  ( configureProject
+  ( configureFlags
+  , configureProject
+  , configureProjectCustomSetup
   , ConfiguredProject (..)
   , ConfiguredComponent (..)
   , ConfiguredComponents
@@ -34,36 +36,43 @@ import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.IO (readFile')
 
+import Distribution.Client.CmdBuild (BuildFlags (buildOnlyConfigure), defaultBuildFlags)
 import qualified Distribution.Client.CmdBuild as CmdBuild
 import Distribution.Client.CmdErrorMessages (reportTargetProblems)
 import Distribution.Client.DistDirLayout (DistDirLayout (distUnpackedSrcDirectory))
 import qualified Distribution.Client.InstallPlan as InstallPlan
-import Distribution.Client.ProjectConfig (PackageConfig (..), ProjectConfig (..), ProjectConfigShared (..))
+import Distribution.Client.NixStyleOptions (NixStyleFlags (..))
 import Distribution.Client.ProjectOrchestration
 import Distribution.Client.ProjectPlanning hiding (pruneInstallPlanToTargets)
 import Distribution.Client.ProjectPlanning.Types
   ( SetupCliVersion (InternalCabalLib)
   , SetupScriptStyle (SetupNonCustomInternalLib)
   )
+import Distribution.Client.Setup (ConfigExFlags (configExConstraints), GlobalFlags)
+import Distribution.Client.Targets (UserConstraint (..), UserConstraintScope (..))
 import Distribution.Client.Types.PackageLocation (PackageLocation (LocalUnpackedPackage))
+import Distribution.Solver.Types.ConstraintSource (ConstraintSource (ConstraintSourceUnknown))
+import Distribution.Solver.Types.PackageConstraint (PackageProperty (PackagePropertyVersion))
 import qualified Distribution.Compat.Graph as Graph
 
 import Distribution.Compiler (PerCompilerFlavor (..))
 import Distribution.ModuleName (ModuleName)
-import Distribution.Package (PackageName, packageId, packageName)
+import Distribution.Package (PackageName, mkPackageName, packageId, packageName)
 import Distribution.PackageDescription (PackageDescription)
 import qualified Distribution.PackageDescription as PD
 import Distribution.Simple.Compiler (unknownCompilerInfo)
 import Distribution.Simple.Flag (toFlag)
+import Distribution.Simple.Setup (ConfigFlags (configDumpBuildInfo, configInstallDirs))
 import Distribution.Simple.InstallDirs (InstallDirs (prefix), PathTemplateVariable (TestSuiteNameVar), fromPathTemplate, initialPathTemplateEnv, substPathTemplate, toPathTemplate)
 import Distribution.Simple.PreProcess (platformDefines')
-import Distribution.Simple.Utils (die', notice, ordNub, warn)
+import Distribution.Simple.Utils (cabalVersion, die', notice, ordNub, warn)
 import Distribution.Types.Component (Component (..), componentName)
 import Distribution.Types.DumpBuildInfo (DumpBuildInfo (DumpBuildInfo))
 import Distribution.Types.LibraryName (LibraryName (LMainLibName))
 import Distribution.Types.UnitId (UnitId, mkLegacyUnitId, mkUnitId)
 import Distribution.Types.UnqualComponentName (unUnqualComponentName)
 import Distribution.Utils.Path (unsafeMakeSymbolicPath)
+import Distribution.Version (alterVersion, earlierVersion, intersectVersionRanges, orLaterVersion)
 
 import Distribution.Client.Buck2.Plan (Plan (..), Unit (..), parsecField, parsecList, parsecValue)
 
@@ -109,29 +118,76 @@ newtype ConfiguredProject = ConfiguredProject
   -- ^ The packages that @--enable-custom-setup@ changed the build type of.
   }
 
--- | Build the dependencies of the selected targets and configure the targets,
--- as @cabal build --only-configure@ would. Every package that buck2 builds
--- from source is configured, but none of them is built.
+-- | The flags of @cabal buck2@, changed so that @cabal build@ writes what
+-- the buck2 build needs. They turn on @--enable-build-info@, give the
+-- packages that are built in place the prefix @/cabal-buck2@ unless the user
+-- gave one, and constrain @Cabal-hooks@ as 'hooksConstraint' describes.
 --
--- With @--enable-custom-setup@, the packages with @build-type: Custom@ are
--- configured with the build type that they are built as (see
--- 'translateCustomSetups').
-configureProject
+-- A package's @Paths_\<pkg\>@ module has paths under its prefix baked into
+-- it. The default prefix depends on the user's home directory, so with it
+-- the generated module would be different on each machine, and buck2 could
+-- not share its build results between them. The paths are never used,
+-- because a program that buck2 runs is told where its data files are by an
+-- environment variable. Neither the build info nor the prefix of an in-place
+-- package is part of the hash of any package in the store, so neither of
+-- them changes the store.
+configureFlags :: NixStyleFlags a -> NixStyleFlags a
+configureFlags flags =
+  flags
+    { configFlags =
+        config
+          { configDumpBuildInfo = toFlag DumpBuildInfo
+          , configInstallDirs = dirs{prefix = toFlag (toPathTemplate "/cabal-buck2") <> prefix dirs}
+          }
+    , configExFlags = configEx{configExConstraints = configExConstraints configEx ++ [hooksConstraint]}
+    }
+  where
+    config = configFlags flags
+    dirs = configInstallDirs config
+    configEx = configExFlags flags
+
+-- | A package with a @Hooks@ build type is configured by a hooks executable,
+-- which is built with the Cabal-hooks of the package's @setup-depends@. The
+-- @build-info.json@ that it writes has what @cabal buck2@ needs only if its
+-- Cabal is the same release as the one that @cabal buck2@ was built with.
+-- So that a package can allow older releases (to be usable with older
+-- versions of cabal), it is solved for with this one.
+hooksConstraint :: (UserConstraint, ConstraintSource)
+hooksConstraint =
+  ( UserConstraint
+      (UserAnySetupQualifier (mkPackageName "Cabal-hooks"))
+      (PackagePropertyVersion (intersectVersionRanges (orLaterVersion release) (earlierVersion (alterVersion (\v -> take 1 v ++ [v !! 1 + 1]) release))))
+  , ConstraintSourceUnknown
+  )
+  where
+    release = alterVersion (take 2) cabalVersion
+
+-- | Build the dependencies of the targets and configure the targets, by
+-- running @cabal build --only-configure@. Every package that buck2 builds
+-- from source is configured, but none of them is built. The flags must have
+-- been through 'configureFlags'.
+configureProject :: Verbosity -> NixStyleFlags a -> [String] -> GlobalFlags -> IO ConfiguredProject
+configureProject verbosity flags targetStrings globalFlags = do
+  notice verbosity "cabal buck2: building dependencies and configuring packages"
+  CmdBuild.buildAction flags{extraFlags = defaultBuildFlags{buildOnlyConfigure = toFlag True}} targetStrings globalFlags
+  return ConfiguredProject{cpCustomSetups = mempty}
+
+-- | 'configureProject' for @--enable-custom-setup@. The packages with
+-- @build-type: Custom@ are configured with the build type that they are
+-- built as (see 'translateCustomSetups'). No flag of @cabal build@ can do
+-- that, so this runs the steps of @cabal build --only-configure@ itself and
+-- changes the plan in between. The context must have been made from flags
+-- that have been through 'configureFlags'.
+configureProjectCustomSetup
   :: Verbosity
-  -> Bool
-  -- ^ @--enable-custom-setup@
   -> ProjectBaseContext
   -> [TargetSelector]
   -> IO ConfiguredProject
-configureProject verbosity customSetup baseCtx0 targetSelectors = do
-  let baseCtx = withBuildInfo baseCtx0
+configureProjectCustomSetup verbosity baseCtx targetSelectors = do
   translatedVar <- newIORef mempty
   buildCtx <-
     runProjectPreBuildPhase verbosity baseCtx $ \elaboratedPlan -> do
-      (plan, translated) <-
-        if customSetup
-          then translateCustomSetups verbosity (distDirLayout baseCtx) elaboratedPlan
-          else return (elaboratedPlan, mempty)
+      (plan, translated) <- translateCustomSetups verbosity (distDirLayout baseCtx) elaboratedPlan
       writeIORef translatedVar translated
       targets <-
         either (reportTargetProblems verbosity "buck2") return $
@@ -148,30 +204,6 @@ configureProject verbosity customSetup baseCtx0 targetSelectors = do
   buildOutcomes <- runProjectBuildPhase verbosity baseCtx buildCtx
   runProjectPostBuildPhase verbosity baseCtx buildCtx buildOutcomes
   return ConfiguredProject{cpCustomSetups = translated}
-
--- | Turn on @--enable-build-info@ for every package, and give the packages
--- that are built in place the prefix @/cabal-buck2@, unless the user gave
--- one.
---
--- A package's @Paths_\<pkg\>@ module has paths under its prefix baked into
--- it. The default prefix depends on the user's home directory, so with it
--- the generated module would be different on each machine, and buck2 could
--- not share its build results between them. The paths are never used: a
--- program that buck2 runs is told where its data files are by an environment
--- variable. Dumping the build info and the prefix of an in-place package
--- aren't part of the hash of any package in the store, so neither changes
--- the store.
-withBuildInfo :: ProjectBaseContext -> ProjectBaseContext
-withBuildInfo ctx = ctx{projectConfig = config'}
-  where
-    config = projectConfig ctx
-    shared = projectConfigShared config
-    dirs = projectConfigInstallDirs shared
-    config' =
-      config
-        { projectConfigAllPackages = projectConfigAllPackages config <> mempty{packageConfigDumpBuildInfo = toFlag DumpBuildInfo}
-        , projectConfigShared = shared{projectConfigInstallDirs = dirs{prefix = toFlag (toPathTemplate "/cabal-buck2") <> prefix dirs}}
-        }
 
 -- | For @--enable-custom-setup@: the plan, with each package that buck2
 -- builds and that has @build-type: Custom@ built as if it had @build-type:
