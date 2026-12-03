@@ -69,16 +69,20 @@ data Toolchain = Toolchain
 -- GHC is the configured one, by the file its path leads to through any
 -- symlinks: ghcup's @~\/.ghcup\/bin\/ghc@, say, is a symlink that @ghcup set@
 -- points at another GHC. (Cabal finds GHC's tools the same way.) GHC's own
--- tools are those Cabal found for it (next to it, normally), unless the user
--- gave others (@--with-hsc2hs@, say, or @hsc2hs-location:@ in
--- @program-locations@).
+-- tools, @ghc-pkg@, @hsc2hs@ and @haddock@, are the ones that cabal
+-- configured. Those are the ones that the user gave, if they gave any (with
+-- @--with-hsc2hs@, say, or @hsc2hs-location:@ in @program-locations@), and
+-- otherwise the ones next to GHC.
 --
 -- For the C and C++ compilers, see 'chooseCompilers'.
 findToolchain
   :: Verbosity
   -> Map String FilePath
   -- ^ The program locations the user gave (@--with-PROG@, or the
-  -- @program-locations@ of the project file), by program name.
+  -- @program-locations@ of the project file), by program name. They are
+  -- only used to choose the C and C++ compilers. Cabal configures a C
+  -- compiler whether or not the user gave one, so the configured programs
+  -- can't say whether the user chose it.
   -> Map String FilePath
   -- ^ The paths of the programs that cabal configured, by name.
   -> Map String String
@@ -86,9 +90,9 @@ findToolchain
   -> IO Toolchain
 findToolchain verbosity userPaths programs ghcInfo = do
   ghc <- maybe (die' verbosity "cabal buck2: no 'ghc' program configured for this project - internal error.") canonicalizePath (Map.lookup "ghc" programs)
-  ghcPkg <- haskellTool "ghc-pkg" ("ghc-pkg-" ++ ghcVersion)
-  hsc2hs <- haskellTool "hsc2hs" ("hsc2hs-" ++ ghcVersion)
-  haddock <- haskellTool "haddock" "haddock"
+  let ghcPkg = haskellTool "ghc-pkg" ("ghc-pkg-" ++ ghcVersion)
+      hsc2hs = haskellTool "hsc2hs" ("hsc2hs-" ++ ghcVersion)
+      haddock = haskellTool "haddock" "haddock"
   -- Cabal has a g++ program, but no way for the user to give its location
   -- (no --with-g++, and g++-location isn't a valid field name), so the C++
   -- compiler that goes with the user's C compiler is found by its name.
@@ -117,11 +121,9 @@ findToolchain verbosity userPaths programs ghcInfo = do
   where
     prop k = Map.lookup k ghcInfo
     ghcVersion = fromMaybe "" (prop "Project version")
-    -- The user's location for the tool, else Cabal's, else the name it was
-    -- looked for by before (on the PATH, when the build runs).
-    haskellTool name fallback = case Map.lookup name userPaths of
-      Just path -> resolve path
-      Nothing -> return (Map.findWithDefault fallback name programs)
+    -- If cabal didn't configure the tool, the build looks for it on the
+    -- PATH by the name that GHC's installation gives it.
+    haskellTool name fallback = Map.findWithDefault fallback name programs
     -- A name without a directory is looked for on the PATH, as Cabal does.
     -- If it isn't found, it is left to be looked for when the build runs:
     -- a tool that a project never uses (a C++ compiler, say) is no reason
