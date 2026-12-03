@@ -53,7 +53,6 @@ import Distribution.Client.ProjectOrchestration
 import Distribution.Client.ScriptUtils
   ( AcceptNoTargets (..)
   , TargetContext (..)
-  , updateContextAndWriteProjectFile
   , withContextAndSelectors
   )
 import Distribution.Client.Setup
@@ -139,7 +138,10 @@ buck2Action flags0 extraArgs globalFlags = do
       baseCtx <- case targetCtx of
         ProjectContext -> return ctx
         GlobalContext -> return ctx
-        ScriptContext path exemeta -> updateContextAndWriteProjectFile ctx path exemeta
+        -- cabal takes the target "all" to be a script only when there is
+        -- no project here and there is a file named "all".
+        ScriptContext path _ ->
+          die' verbosity ("cabal buck2: there is no project here, and cabal buck2 doesn't support scripts such as " ++ path)
 
       let projectRoot = distProjectRootDirectory (distDirLayout baseCtx)
       ensureBuck2Dir verbosity projectRoot
