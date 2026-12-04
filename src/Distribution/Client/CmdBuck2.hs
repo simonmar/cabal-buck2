@@ -66,6 +66,7 @@ import Distribution.Client.Setup
   )
 
 import Distribution.Simple.Command (CommandUI (..), usageAlternatives)
+import Distribution.Simple.Compiler (PackageDBX (SpecificPackageDB))
 import Distribution.Simple.Flag (fromFlagOrDefault, toFlag)
 import qualified Distribution.Simple.PackageIndex as PackageIndex
 import Distribution.Simple.Utils (cabalVersion, die', notice)
@@ -91,6 +92,8 @@ import Distribution.Client.Buck2.Setup
   )
 import Distribution.Client.Buck2.Write (writeAllPackages)
 
+import System.Directory (makeAbsolute)
+
 -- | The @cabal buck2@ CLI command
 buck2Command :: CommandUI (NixStyleFlags Buck2Flags)
 buck2Command =
@@ -115,6 +118,12 @@ buck2Command =
     , commandDefaultFlags = defaultNixStyleFlags defaultBuck2Flags
     , commandOptions = nixStyleOptions buck2FlagOptions
     }
+
+-- | The package dbs that the project names (@package-dbs@ in a project
+-- file, or @--package-db@), besides GHC's global and user dbs.
+projectPackageDBs :: ProjectConfig -> [FilePath]
+projectPackageDBs config =
+  [path | Just (SpecificPackageDB path) <- projectConfigPackageDBs (projectConfigShared config)]
 
 -- | The hooks of a package with a @Hooks@ build type are run by this program,
 -- through a hooks executable that has to be built with the same release of
@@ -181,6 +190,7 @@ buck2Action flags extraArgs globalFlags = do
           (localBuildTools projectRoot localPkgs)
           (wantedBuildTools localPkgs)
           (userProgramPaths (projectConfig baseCtx))
+          =<< traverse makeAbsolute (projectPackageDBs (projectConfig baseCtx))
 
       -- 'generatePrebuilt' already found and parsed every real @.conf@
       -- file of the resolved dependency closure.

@@ -172,8 +172,12 @@ generatePrebuilt
   -> Map String FilePath
   -- ^ The program locations the user gave, by program name (see
   -- 'findToolchain').
+  -> [FilePath]
+  -- ^ The package dbs that the project names (@package-dbs@ or
+  -- @--package-db@), besides GHC's global db and the cabal store, as
+  -- absolute paths.
   -> IO (Set String, [InstalledPackageInfo])
-generatePrebuilt verbosity projectRoot cabalDirLayout shared depsPlan neededUnits toolTargets localTools wantedBuildTools userProgPaths = do
+generatePrebuilt verbosity projectRoot cabalDirLayout shared depsPlan neededUnits toolTargets localTools wantedBuildTools userProgPaths projectDBs = do
   ghcProg <-
     maybe (die' verbosity "cabal buck2: no 'ghc' program configured for this project - internal error.") return $
       lookupProgram ghcProgram (pkgConfigCompilerProgs shared)
@@ -207,7 +211,7 @@ generatePrebuilt verbosity projectRoot cabalDirLayout shared depsPlan neededUnit
   ensureSymlink (targetDir </> "ghc-bin") ghcBinAbs
 
   notice verbosity "cabal buck2: resolving prebuilt dependency closure"
-  packages <- catMaybes <$> traverse (readPackage verbosity paths storeDB) allUnitIds
+  packages <- catMaybes <$> traverse (readPackage verbosity paths storeDB projectDBs) allUnitIds
   let alexPath = findToolBinary paths shared depsPlan "alex"
       happyPath = findToolBinary paths shared depsPlan "happy"
       -- Every @build-tool-depends: pkg:exe@ pair the *external*
@@ -290,13 +294,13 @@ data RepoPaths = RepoPaths
   -- they are reached through. See 'externalDirs'.
   }
 
--- | Which of the two package dbs a unit id's @.conf@ lives in - found
--- by looking in the store's db first, then GHC's global one (see
--- 'readPackage'). The unit id's shape can't be relied on to tell them
--- apart: on macOS and Windows cabal shortens store unit ids (e.g.
--- LstLk-4.7.8.4-0e779db1). (An @-inplace@ id - a package buck2 builds
+-- | Which package db a unit id's @.conf@ lives in - found by looking in the
+-- store's db first, then in the package dbs that the project names, then in
+-- GHC's global one (see 'readPackage'). The unit id's shape can't be relied
+-- on to tell them apart: on macOS and Windows cabal shortens store unit ids
+-- (e.g. LstLk-4.7.8.4-0e779db1). (An @-inplace@ id - a package buck2 builds
 -- itself - never gets here: see 'generatePrebuilt's plan parameter.)
-data PkgDbKind = GlobalDb | StoreDb
+data PkgDbKind = GlobalDb | StoreDb | ProjectDb
   deriving (Eq)
 
 -- | A resolved package: its metadata plus which package db it came from
@@ -324,29 +328,31 @@ libraryFiles p =
     ++ [("profiled", f) | f <- rpProfiledLibs p]
     ++ [("shared", f) | (_, f) <- rpSharedLibs p ++ rpRuntimeSharedLibs p]
 
-confPath :: FilePath -> FilePath -> PkgDbKind -> UnitId -> FilePath
-confPath globalRootAbs storeDB kind uid = case kind of
-  GlobalDb -> globalRootAbs </> "package.conf.d" </> unUnitId uid <.> "conf"
-  StoreDb -> storeDB </> unUnitId uid <.> "conf"
+-- | Where a unit's @.conf@ is in each package db that may have it, in the
+-- order to look: the store's, those that the project names, and GHC's
+-- global one. A package db names each @.conf@ after its unit id, as ghc-pkg
+-- registers it.
+confPaths :: FilePath -> FilePath -> [FilePath] -> UnitId -> [(PkgDbKind, FilePath)]
+confPaths globalRootAbs storeDB projectDBs uid =
+  [(StoreDb, storeDB </> file)]
+    ++ [(ProjectDb, db </> file) | db <- projectDBs]
+    ++ [(GlobalDb, globalRootAbs </> "package.conf.d" </> file)]
+  where
+    file = unUnitId uid <.> "conf"
 
-readPackage :: Verbosity -> RepoPaths -> FilePath -> UnitId -> IO (Maybe ResolvedPackage)
-readPackage verbosity paths storeDB uid = do
-  let storePath = confPath (rpGlobalRootAbs paths) storeDB StoreDb uid
-      globalPath = confPath (rpGlobalRootAbs paths) storeDB GlobalDb uid
-  storeHas <- doesFileExist storePath
-  globalHas <- doesFileExist globalPath
-  case (storeHas, globalHas) of
-    (True, _) -> parseFrom StoreDb storePath
-    (_, True) -> parseFrom GlobalDb globalPath
-    _ -> do
+readPackage :: Verbosity -> RepoPaths -> FilePath -> [FilePath] -> UnitId -> IO (Maybe ResolvedPackage)
+readPackage verbosity paths storeDB projectDBs uid = do
+  let candidates = confPaths (rpGlobalRootAbs paths) storeDB projectDBs uid
+  found <- filterM (doesFileExist . snd) candidates
+  case found of
+    (dbKind, path) : _ -> parseFrom dbKind path
+    [] -> do
       warn verbosity $
         "cabal buck2: no .conf file for "
           ++ unUnitId uid
           ++ " (looked in "
-          ++ storePath
-          ++ " and "
-          ++ globalPath
-          ++ "); packages are only found in GHC's global package db and the cabal store, not in other package dbs"
+          ++ intercalate ", " (map snd candidates)
+          ++ "); packages are only found in GHC's global package db, the cabal store and the package dbs that the project names"
       return Nothing
   where
     parseFrom dbKind path = do
