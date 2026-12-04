@@ -33,7 +33,7 @@ import System.Process (CreateProcess (..), callProcess, getCurrentPid, proc, rea
 
 import Distribution.Client.Buck2.Cache (cacheBlock, spliceBlock)
 import Distribution.Client.Buck2.Fingerprint (ccFingerprintOf, fingerprintOf)
-import Distribution.Client.Buck2.Prebuilt (RepoPaths (..), externalDirs, prebuiltLinkerFlags, toRepoRelative)
+import Distribution.Client.Buck2.Prebuilt (RepoPaths (..), expandPkgroot, externalDirs, prebuiltLinkerFlags, toRepoRelative)
 import Distribution.Client.Buck2.Toolchain (chooseCompilers, cxxCompilerFor)
 import Distribution.Client.Buck2.Version (cabalBuck2Version)
 import Distribution.InstalledPackageInfo (InstalledPackageInfo (..), emptyInstalledPackageInfo)
@@ -63,7 +63,7 @@ main = do
     exitFailure
 
 unitTests :: [(String, IO ())]
-unitTests = [("fingerprint", fingerprint), ("cc-fingerprint", ccFingerprint), ("splice-block", spliceBlockTest), ("external-dirs", externalDirsTest), ("linker-flags", linkerFlagsTest), ("choose-compilers", chooseCompilersTest), ("data-files", dataFilesTest)]
+unitTests = [("fingerprint", fingerprint), ("cc-fingerprint", ccFingerprint), ("splice-block", spliceBlockTest), ("external-dirs", externalDirsTest), ("linker-flags", linkerFlagsTest), ("expand-pkgroot", expandPkgrootTest), ("choose-compilers", chooseCompilersTest), ("data-files", dataFilesTest)]
 
 runUnitTest :: (String, IO ()) -> IO Bool
 runUnitTest (name, test) = do
@@ -963,9 +963,24 @@ dataFilesTest = do
       , "prelude/toolchains/apple/xcode_version_checker/xcode_version_checker"
       ]
 
+-- | A package's own copy of its @.conf@ file gives absolute paths, as it is
+-- in a package db of its own.
+expandPkgrootTest :: IO ()
+expandPkgrootTest = do
+  let conf = BS8.pack "import-dirs: ${pkgroot}/lib/x\nlibrary-dirs: ${pkgroot}/lib/x ${pkgroot}/lib\nhaddock-html: ${pkgrooturl}/doc\n"
+  check
+    "every ${pkgroot} and ${pkgrooturl}"
+    (BS8.pack "import-dirs: /ghc/lib/lib/x\nlibrary-dirs: /ghc/lib/lib/x /ghc/lib/lib\nhaddock-html: file:///ghc/lib/doc\n")
+    (expandPkgroot "/ghc/lib" conf)
+  check "a file without either" (BS8.pack "name: foo\n") (expandPkgroot "/ghc/lib" (BS8.pack "name: foo\n"))
+  where
+    check what expected actual =
+      unless (expected == actual) $
+        failure (what ++ ": expected " ++ show expected ++ ", got " ++ show actual)
+
 externalDirsTest :: IO ()
 externalDirsTest = do
-  let paths = RepoPaths{rpGhcVersion = "9.6.7", rpGlobalRootAbs = "/ghc/lib", rpStoreRootAbs = "/home/u/.cabal/store/ghc-9.6.7", rpStoreDbRel = "package.db", rpExternal = Map.empty, rpDllExtension = "so", rpPicByDefault = False}
+  let paths = RepoPaths{rpGhcVersion = "9.6.7", rpGlobalRootAbs = "/ghc/lib", rpStoreRootAbs = "/home/u/.cabal/store/ghc-9.6.7", rpExternal = Map.empty, rpDllExtension = "so", rpPicByDefault = False}
       aeson = "/nix/store/aaa-aeson-lib-aeson-2.2.5.1/lib/x86_64-linux-ghc-9.6.7"
       text = "/nix/store/bbb-text-lib-text-2.1.4/lib/x86_64-linux-ghc-9.6.7"
       dirs =
