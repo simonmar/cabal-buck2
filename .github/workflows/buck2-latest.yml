@@ -1,0 +1,106 @@
+name: buck2-latest
+
+# A smoke test of the newest buck2 release that ghcup has. Each release of
+# cabal-buck2 uses one release of buck2 (BUCK2_RELEASE in buck2/version.bzl),
+# which the buck2 workflow tests. This one tells us whether the prelude in
+# buck2/ also works with the newest release that users can install with
+# ghcup, which is the release that cabal-buck2 would move to next.
+#
+# It builds example/ in dev mode on Linux only. A buck2 that doesn't work
+# with the prelude fails while it loads the prelude, which any build shows,
+# so one small build is enough. It runs every week, because ghcup gets new
+# releases of buck2 without any change to this repository. It runs on pushes
+# to master as well, and it can be started by hand.
+#
+# If it fails, the prelude has to be synced to the newer release before
+# cabal-buck2 can move to it.
+
+concurrency:
+  group: ${{ github.ref }}-${{ github.workflow }}
+  cancel-in-progress: true
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+env:
+  GHC_VERSION: 9.6.7
+
+jobs:
+  example:
+    name: example with the newest buck2
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Install GHC and cabal
+        uses: haskell-actions/setup@v2
+        with:
+          ghc-version: ${{ env.GHC_VERSION }}
+          cabal-version: latest
+
+      # haskell-actions/setup installs ghcup. ghcup's "latest" is the newest
+      # release of buck2 that it has.
+      - name: Install the newest buck2 in ghcup
+        run: ghcup install buck2 latest --set
+
+      - name: Tool versions
+        run: |
+          ghc --version
+          cabal --version
+          buck2 --version
+          grep '^BUCK2_' buck2/version.bzl
+
+      - name: Update Hackage index
+        run: cabal v2-update
+
+      - name: Generate build plan for correct cache key
+        run: cabal build all --dry-run
+
+      - name: Get runner OS/version for cache keys
+        id: get-osver
+        run: echo "osver=$ImageOS" >> "$GITHUB_OUTPUT"
+
+      # Where cabal keeps its store depends on whether ~/.cabal exists (the
+      # setup action makes it), so ask it.
+      - name: Get the cabal store directory
+        id: store
+        run: echo "dir=$(cabal path --store-dir)" >> "$GITHUB_OUTPUT"
+
+      # The dependencies of cabal-buck2 and of example/ are the same as in the
+      # store mode of the buck2 workflow's example job, so this uses its
+      # cache. It only restores the cache, so that a weekly run doesn't add
+      # a cache entry of its own.
+      - name: Restore cached dependencies
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.store.outputs.dir }}
+          key: ${{ steps.get-osver.outputs.osver }}-store-example-store-${{ hashFiles('dist-newstyle/cache/plan.json', 'example/example.cabal') }}
+          restore-keys: ${{ steps.get-osver.outputs.osver }}-store-example-store-
+
+      - name: Build cabal-buck2
+        run: cabal build exe:cabal-buck2
+
+      # cabal buck2 warns here if this buck2 isn't the release that
+      # buck2/version.bzl names.
+      - name: Generate buck2 build of example/
+        run: |
+          cp "$(cabal list-bin exe:cabal-buck2)" "$RUNNER_TEMP/cabal-buck2"
+          cd example
+          CABAL_BUCK2="$RUNNER_TEMP/cabal-buck2" ./setup.sh
+
+      - name: buck2 build and test (dev)
+        working-directory: example
+        run: |
+          buck2 build //...
+          buck2 test //...
+          test "$(buck2 run //:example-exe)" = Hello
