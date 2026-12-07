@@ -6,15 +6,22 @@ system for your Cabal project.
 
 # Quick start
 
-First [download a buck2
-binary](https://buck2.build/docs/getting_started/install/), unpack it
-and put it on your `PATH`.
-
-Then
+First install `cabal-buck2`:
 
 ```
 cabal install cabal-buck2
 ```
+
+Then install buck2. Each release of `cabal-buck2` uses a particular
+release of buck2 (see [Buck2 versions](#buck2-versions)), and ghcup has
+it. This release of `cabal-buck2` uses buck2 release 2026-12-01:
+
+```
+ghcup install buck2 2026.12.1 --set
+```
+
+If the `buck2` on your `PATH` is a different release, `cabal buck2`
+warns and tells you which release to install.
 
 Then in the root of your project or package:
 
@@ -505,6 +512,47 @@ Things to know:
 * The build plan can only have one version of each package, because a package
   in a `.cabal` file is referred to by its name. `cabal buck2` stops and lists
   the packages that need more than one.
+
+# Buck2 versions
+
+Each `cabal-buck2` release uses one particular Buck2 release, and you
+should install that one.
+
+This is because `cabal-buck2` is tied to a specific version of the
+[haskell-buck2](https://github.com/simonmar/haskell-buck2) support
+code---the tree that gets copied into `buck2` in your project when
+`cabal-buck2` is first invoked. The haskell-buck2 support code
+includes the Buck2 prelude, under `buck2/prelude`, and this prelude
+code only works with Buck2 releases from around the same time, because
+Buck2's APIs can change.
+
+`buck2/version.bzl` names the Buck2 release that the prelude is for,
+and `cabal buck2` checks the `buck2` on your `PATH` against it. If
+your `buck2` is a different release, `cabal buck2` warns and carries
+on, because a nearby release often works too. The warning gives the
+release to install, and the command to install it with ghcup, for
+example:
+
+```
+ghcup install buck2 2026.12.1 --set
+```
+
+`cabal-buck2` only uses Buck2 releases that ghcup has. ghcup numbers a
+Buck2 release without its leading zeros: release 2026-12-01 is
+`2026.12.1`. ghcup can install several releases side by side, and
+`ghcup set buck2 <version>` chooses the one that `buck2` runs.
+
+`cabal buck2` only checks buck2 when it runs. If you change buck2
+afterwards and `buck2 build` fails while it loads files of the prelude,
+with an error like this one:
+
+```
+Error evaluating module: `prelude//android/gen_aidl.bzl`
+error: Variable `warning` not found
+```
+
+then your buck2 is the wrong version. Run `cabal buck2` again to find
+out which release to install.
 
 # Performance
 

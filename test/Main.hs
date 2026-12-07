@@ -32,6 +32,7 @@ import System.IO (hPutStrLn, stderr)
 import System.Process (CreateProcess (..), callProcess, getCurrentPid, proc, readCreateProcessWithExitCode, readProcess)
 
 import Distribution.Client.Buck2.Cache (cacheBlock, spliceBlock)
+import Distribution.Client.Buck2.CheckBuck2 (Buck2Pin (..), buck2VersionOf, ghcupVersion, parseBuck2Pin)
 import Distribution.Client.Buck2.Fingerprint (ccFingerprintOf, fingerprintOf)
 import Distribution.Client.Buck2.Prebuilt (RepoPaths (..), expandPkgroot, externalDirs, prebuiltLinkerFlags, toRepoRelative)
 import Distribution.Client.Buck2.Toolchain (chooseCompilers, cxxCompilerFor)
@@ -63,7 +64,7 @@ main = do
     exitFailure
 
 unitTests :: [(String, IO ())]
-unitTests = [("fingerprint", fingerprint), ("cc-fingerprint", ccFingerprint), ("splice-block", spliceBlockTest), ("external-dirs", externalDirsTest), ("linker-flags", linkerFlagsTest), ("expand-pkgroot", expandPkgrootTest), ("choose-compilers", chooseCompilersTest), ("data-files", dataFilesTest)]
+unitTests = [("fingerprint", fingerprint), ("cc-fingerprint", ccFingerprint), ("splice-block", spliceBlockTest), ("external-dirs", externalDirsTest), ("linker-flags", linkerFlagsTest), ("expand-pkgroot", expandPkgrootTest), ("choose-compilers", chooseCompilersTest), ("buck2-pin", buck2PinTest), ("data-files", dataFilesTest)]
 
 runUnitTest :: (String, IO ()) -> IO Bool
 runUnitTest (name, test) = do
@@ -390,6 +391,25 @@ chooseCompilersTest = do
   assertEqual "prefixed gcc" "x86_64-linux-gnu-g++-13" (cxxFor "x86_64-linux-gnu-gcc-13")
   assertEqual "already C++" "none" (cxxFor "clang++")
   assertEqual "unknown" "none" (cxxFor "icx")
+
+-- | Reading the release of buck2 that a prelude is for, and the version
+-- that a buck2 binary prints.
+buck2PinTest :: IO ()
+buck2PinTest = do
+  let same :: Show a => String -> a -> a -> IO ()
+      same what a b = assertEqual what (show a) (show b)
+      bzl =
+        unlines
+          [ "CABAL_BUCK2_VERSION = \"0.7.0.0\""
+          , "BUCK2_RELEASE = \"2026-12-01\""
+          , "BUCK2_VERSION = \"2026-11-30-18eb3682be53f039c676bf68b76db91d7fda9afb\""
+          ]
+  same "pin" (Just (Buck2Pin{bpRelease = "2026-12-01", bpVersion = "2026-11-30-18eb3682be53f039c676bf68b76db91d7fda9afb"})) (parseBuck2Pin bzl)
+  same "no pin" Nothing (parseBuck2Pin "CABAL_BUCK2_VERSION = \"0.7.0.0\"\n")
+  same "version" (Just "2026-11-30-18eb3682be53f039c676bf68b76db91d7fda9afb") (buck2VersionOf "buck2 2026-11-30-18eb3682be53f039c676bf68b76db91d7fda9afb\n")
+  same "not buck2" Nothing (buck2VersionOf "something else\n")
+  assertEqual "ghcup" "2026.12.1" (ghcupVersion "2026-12-01")
+  assertEqual "ghcup two digits" "2026.11.15" (ghcupVersion "2026-11-15")
 
 -- | Adding, changing and removing the block that @--cache@ puts in a config
 -- file, without touching anything else in it.

@@ -31,10 +31,6 @@ on:
 
 env:
   GHC_VERSION: 9.6.7
-  # A dated release of https://github.com/facebook/buck2/releases
-  # This is chosen to be compatible with the prelude in the buck2
-  # submodule; earlier or later versions are not guaranteed to work.
-  BUCK2_VERSION: "2026-12-01"
 
 jobs:
   buck2:
@@ -83,8 +79,12 @@ jobs:
           ghc-version: ${{ env.GHC_VERSION }}
           cabal-version: latest
 
+      # The release of buck2 that the prelude is for, which version.bzl
+      # names.
       - name: Install buck2
         run: |
+          BUCK2_VERSION=$(sed -n 's/^BUCK2_RELEASE = "\(.*\)"$/\1/p' buck2/version.bzl)
+          echo "buck2 release: $BUCK2_VERSION"
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64) target=x86_64-unknown-linux-gnu ;;
             macOS-ARM64) target=aarch64-apple-darwin ;;
@@ -211,8 +211,12 @@ jobs:
           ghc-version: ${{ env.GHC_VERSION }}
           cabal-version: latest
 
+      # The release of buck2 that the prelude is for, which version.bzl
+      # names.
       - name: Install buck2
         run: |
+          BUCK2_VERSION=$(sed -n 's/^BUCK2_RELEASE = "\(.*\)"$/\1/p' buck2/version.bzl)
+          echo "buck2 release: $BUCK2_VERSION"
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64) target=x86_64-unknown-linux-gnu ;;
             macOS-ARM64) target=aarch64-apple-darwin ;;
