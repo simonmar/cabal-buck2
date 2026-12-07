@@ -74,6 +74,7 @@ import Distribution.Verbosity (normal)
 
 import Distribution.Client.Buck2.BuildDependencies (buildDependencies)
 import Distribution.Client.Buck2.Cache (cacheSetting, configureCache)
+import Distribution.Client.Buck2.CheckBuck2 (checkBuck2)
 import Distribution.Client.Buck2.Configure (configureComponents)
 import Distribution.Client.Buck2.Flags (Buck2Flags (buck2CustomSetup), buck2FlagOptions, defaultBuck2Flags, dependencyMode)
 import Distribution.Client.Buck2.LocalPackages
@@ -93,6 +94,7 @@ import Distribution.Client.Buck2.Setup
 import Distribution.Client.Buck2.Write (writeAllPackages)
 
 import System.Directory (makeAbsolute)
+import System.FilePath ((</>))
 
 -- | The @cabal buck2@ CLI command
 buck2Command :: CommandUI (NixStyleFlags Buck2Flags)
@@ -165,6 +167,7 @@ buck2Action flags extraArgs globalFlags = do
 
       let projectRoot = distProjectRootDirectory (distDirLayout baseCtx)
       ensureBuck2Dir verbosity projectRoot
+      checkBuck2 verbosity (projectRoot </> "buck2")
 
       builtCtx <- buildDependencies verbosity mode baseCtx targetSelectors
       (plan, customSetups) <-
