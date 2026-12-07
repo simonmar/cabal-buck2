@@ -10,8 +10,11 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-# An absolute path: buck2 does not accept a symlink with ".." in it.
-ln -sfn "$(cd ../buck2 && pwd)" buck2
+# buck2 refuses to load a cell, a package or a .bzl file through a symlink,
+# so the example gets a copy of the submodule rather than a link to it. Run
+# this script again after changing the submodule.
+if [ -L buck2 ]; then rm buck2; fi
+rsync -a --delete --exclude=.git --exclude=/tests --exclude=__pycache__ ../buck2/ buck2/
 
 ${CABAL_BUCK2:-cabal buck2} --enable-tests --enable-profiling "$@"
 
