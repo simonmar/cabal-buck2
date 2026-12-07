@@ -34,7 +34,7 @@ env:
   # A dated release of https://github.com/facebook/buck2/releases
   # This is chosen to be compatible with the prelude in the buck2
   # submodule; earlier or later versions are not guaranteed to work.
-  BUCK2_VERSION: "2026-10-01"
+  BUCK2_VERSION: "2026-12-01"
 
 jobs:
   buck2:

@@ -57,7 +57,6 @@ extra-source-files:
 data-files:
   buck2/**/*.CommandLineProcessor
   buck2/**/*.CompilerPluginRegistrar
-  buck2/**/*.ExperimentConfigService
   buck2/**/*.Extension
   buck2/**/*.KotlinCDLogger
   buck2/**/*.bat
@@ -82,7 +81,6 @@ data-files:
   buck2/**/*.rs
   buck2/**/*.src
   buck2/**/*.template
-  buck2/**/*.yaml
   buck2/**/HelloWorld
   buck2/**/LICENSE
   buck2/**/LICENSE-APACHE
@@ -106,6 +104,7 @@ data-files:
   buck2/prelude/abi/**/BUCK
   buck2/prelude/android/**/*.java
   buck2/prelude/android/**/*.py
+  buck2/prelude/android/**/*.txt
   buck2/prelude/android/**/BUCK
   buck2/prelude/apple/**/*.plist
   buck2/prelude/apple/**/*.py
@@ -123,11 +122,13 @@ data-files:
   buck2/prelude/go/**/BUCK
   buck2/prelude/go_bootstrap/**/*.py
   buck2/prelude/go_bootstrap/**/BUCK
-  buck2/prelude/haskell/**/*.py
   buck2/prelude/haskell/**/BUCK
+  buck2/prelude/haskell/hie-bios
   buck2/prelude/http_archive/**/BUCK
+  buck2/prelude/ide_integrations/**/*.patch
   buck2/prelude/ide_integrations/**/*.py
   buck2/prelude/ide_integrations/**/BUCK
+  buck2/prelude/ide_integrations/**/*.txt
   buck2/prelude/java/**/*.py
   buck2/prelude/java/**/BUCK
   buck2/prelude/js/**/*.py
@@ -137,6 +138,11 @@ data-files:
   buck2/prelude/kotlin/**/*.java
   buck2/prelude/kotlin/**/*.py
   buck2/prelude/kotlin/**/BUCK
+  buck2/prelude/lean/**/*.py
+  buck2/prelude/lean/**/BUCK
+  buck2/prelude/nodejs/**/*.cjs
+  buck2/prelude/nodejs/**/*.py
+  buck2/prelude/nodejs/**/BUCK
   buck2/prelude/os/**/BUCK
   buck2/prelude/os_lookup/**/BUCK
   buck2/prelude/platforms/**/BUCK
@@ -154,10 +160,12 @@ data-files:
   buck2/prelude/toolchains/android/android/**/*.java
   buck2/prelude/toolchains/android/android/**/BUCK
   buck2/prelude/toolchains/android/config/**/BUCK
+  buck2/prelude/toolchains/android/installer/**/BUCK
   buck2/prelude/toolchains/android/src/**/*.jar
   buck2/prelude/toolchains/android/src/**/*.java
   buck2/prelude/toolchains/android/src/**/*.kt
   buck2/prelude/toolchains/android/src/**/BUCK
+  buck2/prelude/toolchains/android/third-party/**/*.pro
   buck2/prelude/toolchains/android/third-party/**/BUCK
   buck2/prelude/toolchains/android/tools/**/BUCK
   buck2/prelude/toolchains/apple/**/*.plist
