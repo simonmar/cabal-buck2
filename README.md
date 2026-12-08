@@ -14,9 +14,15 @@ cabal install cabal-buck2
 
 Then install buck2. Each release of `cabal-buck2` uses a particular
 release of buck2 (see [Buck2 versions](#buck2-versions)), and ghcup has
-it. This release of `cabal-buck2` uses buck2 release 2026-12-01:
+it. This release of `cabal-buck2` uses buck2 release 2026-12-01.
+
+ghcup has buck2 in its `3rdparty` release channel, which it doesn't
+use unless you add it. Use ghcup 0.2.7.1 or later, which `ghcup
+upgrade` installs:
 
 ```
+ghcup upgrade
+ghcup config add-release-channel 3rdparty
 ghcup install buck2 2026.12.1 --set
 ```
 
@@ -537,7 +543,9 @@ example:
 ghcup install buck2 2026.12.1 --set
 ```
 
-`cabal-buck2` only uses Buck2 releases that ghcup has. ghcup numbers a
+`cabal-buck2` only uses Buck2 releases that ghcup has, in its
+`3rdparty` release channel (see [Quick start](#quick-start) for how to
+add it). ghcup numbers a
 Buck2 release without its leading zeros: release 2026-12-01 is
 `2026.12.1`. ghcup can install several releases side by side, and
 `ghcup set buck2 <version>` chooses the one that `buck2` runs.

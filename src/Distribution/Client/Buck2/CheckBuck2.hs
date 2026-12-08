@@ -113,8 +113,9 @@ checkBuck2 verbosity buck2Dir = do
                       ++ howToInstall p
   where
     howToInstall p =
-      [ "Install buck2 release " ++ bpRelease p ++ " with ghcup:"
+      [ "Install buck2 release " ++ bpRelease p ++ " with ghcup 0.2.7.1 or later. ghcup has buck2 in its 3rdparty release channel, which the first command adds:"
       , ""
+      , "    ghcup config add-release-channel 3rdparty"
       , "    ghcup install buck2 " ++ ghcupVersion (bpRelease p) ++ " --set"
       , ""
       , "or download it from https://github.com/facebook/buck2/releases/tag/" ++ bpRelease p
