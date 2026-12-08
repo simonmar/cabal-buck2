@@ -48,10 +48,17 @@ jobs:
           ghc-version: ${{ env.GHC_VERSION }}
           cabal-version: latest
 
-      # haskell-actions/setup installs ghcup. ghcup's "latest" is the newest
-      # release of buck2 that it has.
+      # haskell-actions/setup installs ghcup, but it can be a version that
+      # can't install buck2, so this upgrades it first. ghcup has buck2 in
+      # its 3rdparty release channel, which it doesn't use unless it's added.
+      # ghcup's "latest" is the newest release of buck2 in that channel.
       - name: Install the newest buck2 in ghcup
-        run: ghcup install buck2 latest --set
+        run: |
+          ghcup upgrade --inplace
+          hash -r
+          ghcup --version
+          ghcup config add-release-channel 3rdparty
+          ghcup install buck2 latest --set
 
       - name: Tool versions
         run: |
