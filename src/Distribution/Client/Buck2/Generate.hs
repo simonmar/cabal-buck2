@@ -30,6 +30,7 @@ import Prelude ()
 import System.FilePath (isRelative, makeRelative, normalise, replaceExtension, (<.>), (</>))
 
 import Data.Either (fromLeft)
+import Data.List ((\\))
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 
@@ -81,7 +82,9 @@ import Distribution.PackageDescription
   , pkgconfigDepends
   , targetBuildDepends
   )
-import Distribution.Simple.Compiler (compilerInfo)
+import Distribution.Simple.Compiler (ProfDetailLevel (..), compilerInfo)
+import Distribution.Simple.Flag (Flag, toFlag)
+import Distribution.Simple.Program.GHC (GhcOptions (..), GhcProfAuto (..), renderGhcOptions)
 import qualified Distribution.InstalledPackageInfo as IPI
 import qualified Distribution.Simple.PackageIndex as PackageIndex
 import Distribution.Types.ExposedModule (ExposedModule (..))
@@ -97,7 +100,7 @@ import Distribution.Types.UnqualComponentName (UnqualComponentName)
 import Distribution.Simple.LocalBuildInfo (buildDir)
 import Distribution.Types.BuildType (BuildType (Custom, Configure))
 import Distribution.Types.ModuleReexport (ModuleReexport (..))
-import Distribution.Types.LocalBuildInfo (LocalBuildInfo (compiler, hostPlatform, installedPkgs, localPkgDescr, withPrograms), componentNameCLBIs, localUnitId)
+import Distribution.Types.LocalBuildInfo (LocalBuildInfo (compiler, hostPlatform, installedPkgs, localPkgDescr, withProfExeDetail, withProfLibDetail, withPrograms), componentNameCLBIs, localUnitId)
 import Distribution.Types.PackageName (PackageName, unPackageName)
 import Distribution.Types.PkgconfigDependency (PkgconfigDependency (..))
 import Distribution.Types.PkgconfigName (unPkgconfigName)
@@ -363,6 +366,7 @@ generateComponent localIndex projectRoot componentLBIs externalBuildTools projec
                   , scExposed = libExposed lib
                   , scGeneratedIncludeDirs = generatedIncludeDirs projectRoot pkgDesc lbi bi
                   , scHscOptions = platformDefines lbi
+                  , scProfGhcOptions = profilingDetailOptions Library lbi
                   }
                 (macrosHeader targetName pkgDesc lbi clbi : srcAutogen ++ map snd extra)
       where
@@ -373,7 +377,7 @@ generateComponent localIndex projectRoot componentLBIs externalBuildTools projec
     -- arguments.
     executableLike kind targetName lbi clbi bi mainSrc otherSrcs testArgs srcAutogen =
       componentTargets
-        (specComponent localIndex externalBuildTools kind targetName bi){scMainIs = Just mainSrc, scSrcs = otherSrcs, scTestArgs = testArgs, scGeneratedIncludeDirs = generatedIncludeDirs projectRoot pkgDesc lbi bi, scHscOptions = platformDefines lbi}
+        (specComponent localIndex externalBuildTools kind targetName bi){scMainIs = Just mainSrc, scSrcs = otherSrcs, scTestArgs = testArgs, scGeneratedIncludeDirs = generatedIncludeDirs projectRoot pkgDesc lbi bi, scHscOptions = platformDefines lbi, scProfGhcOptions = profilingDetailOptions kind lbi}
         (macrosHeader targetName pkgDesc lbi clbi : srcAutogen)
 
     -- The shape shared by an executable, an @exitcode-stdio-1.0@
@@ -550,6 +554,7 @@ specComponent localIndex externalBuildTools kind name bi =
     , scInstallIncludes = [(getSymbolicPath h, IncludeNotInPackage) | kind == Library, h <- installIncludes bi]
     , scExposed = True
     , scHscOptions = []
+    , scProfGhcOptions = []
     , scGeneratedIncludeDirs = []
     , scPkgconfig = ordNub [unPkgconfigName n | PkgconfigDependency n _ <- pkgconfigDepends bi]
     }
@@ -672,6 +677,37 @@ ghcProgramArgs lbi =
   -- position-sensitive among GHC's package flags.
   filter (/= "-hide-all-packages") $
     maybe [] programOverrideArgs (lookupProgram ghcProgram (withPrograms lbi))
+
+-- | The GHC flags that add cost centres to a profiled build of a component
+-- (@-fprof-late@, say), following the project's @profiling-detail@ (or
+-- @library-profiling-detail@ for a library). Cabal passes these only when it
+-- compiles the profiled way, and not as part of the program arguments that
+-- 'ghcProgramArgs' reads.
+profilingDetailOptions :: ComponentKind -> LocalBuildInfo -> [String]
+profilingDetailOptions kind lbi = render withDetail \\ render base
+  where
+    -- Rendering the options twice, with and without the detail level, leaves
+    -- Cabal to decide which flag the level means for this GHC. For example,
+    -- a GHC older than 9.4 has no @-fprof-late@, so Cabal uses
+    -- @-fprof-auto-top@ instead.
+    render = renderGhcOptions (compiler lbi) (hostPlatform lbi)
+    base = mempty{ghcOptProfilingMode = toFlag True}
+    withDetail = base{ghcOptProfilingAuto = profAuto level}
+    isLib = kind == Library
+    level = (if isLib then withProfLibDetail else withProfExeDetail) lbi
+    -- This is Cabal's own mapping, which it doesn't export. The default
+    -- level is different for libraries and for everything else.
+    profAuto :: ProfDetailLevel -> Flag GhcProfAuto
+    profAuto l = case l of
+      ProfDetailNone -> mempty
+      ProfDetailDefault
+        | isLib -> toFlag GhcProfAutoExported
+        | otherwise -> toFlag GhcProfAutoToplevel
+      ProfDetailExportedFunctions -> toFlag GhcProfAutoExported
+      ProfDetailToplevelFunctions -> toFlag GhcProfAutoToplevel
+      ProfDetailAllFunctions -> toFlag GhcProfAutoAll
+      ProfDetailTopLate -> toFlag GhcProfLate
+      ProfDetailOther _ -> mempty
 
 -- | The arguments @cabal test@ would pass to this test-suite's executable
 -- for the project's @test-options:@ (\/@--test-options@), with the same

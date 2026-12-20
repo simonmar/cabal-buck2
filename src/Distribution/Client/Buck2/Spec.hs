@@ -109,6 +109,9 @@ data SpecComponent = SpecComponent
   , scHscOptions :: [String]
   -- ^ Defines for the C compiler of @hsc2hs@, which say what the code is
   -- compiled for (GHC does this itself for Haskell code).
+  , scProfGhcOptions :: [String]
+  -- ^ The GHC flags that add cost centres when the component is compiled
+  -- for profiling. They follow the project's @profiling-detail@.
   , scGeneratedIncludeDirs :: [FilePath]
   -- ^ Directories, relative to the project root, with headers that the
   -- package's @configure@ script generated (the build directory's version of

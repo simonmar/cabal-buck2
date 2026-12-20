@@ -94,6 +94,7 @@ tests =
   , ("normalise-paths", normalisePaths)
   , ("run-tools", runTools)
   , ("splice-depends", spliceDepends)
+  , ("profiling-detail", profilingDetail)
   ]
 
 -- | A library and an executable with the same name in one package, and
@@ -256,6 +257,7 @@ runTest exe (name, test) = do
       "project-overrides" -> "basic"
       "run-tools" -> "basic"
       "splice-depends" -> "basic"
+      "profiling-detail" -> "basic"
       _ -> name
     setup dir = do
       cleanup dir
@@ -819,6 +821,31 @@ projectOverrides project = do
 
   both <- packagesWith "DEFAULTS={}\nOVERRIDES = {}\n"
   assertContains "packages.bzl" "load(\"//:cabal-buck2.bzl\", _OVERRIDES = \"OVERRIDES\", _DEFAULTS = \"DEFAULTS\")" both
+
+-- | The project's profiling detail becomes each component's
+-- @prof_ghc_options@, which cabal.bzl gives only to profiled compiles.
+profilingDetail :: Project -> IO ()
+profilingDetail project = do
+  _ <- buck2 project []
+  libBzl <- readIn project ("lib-pkg" </> "BUCK.cabal.bzl")
+  exeBzl <- readIn project ("exe-pkg" </> "BUCK.cabal.bzl")
+  -- Without a profiling-detail setting, Cabal's defaults apply. A library
+  -- gets cost centres for its exported functions, and an executable gets
+  -- them for its top-level functions.
+  assertContains "lib-pkg/BUCK.cabal.bzl" "'prof_ghc_options': [\n                '-fprof-auto-exported',\n            ]" libBzl
+  assertContains "exe-pkg/BUCK.cabal.bzl" "'-fprof-auto-top'" exeBzl
+
+  -- The test sets only profiling-detail, which applies to libraries and
+  -- executables alike. cabal-install 3.18 swaps the library and executable
+  -- levels when library-profiling-detail is also set, and cabal-buck2 sees
+  -- the levels as Cabal does.
+  writeFile (projectDir project </> "cabal.project.local") "profiling-detail: all-functions\n"
+  _ <- buck2 project []
+  libBzl' <- readIn project ("lib-pkg" </> "BUCK.cabal.bzl")
+  exeBzl' <- readIn project ("exe-pkg" </> "BUCK.cabal.bzl")
+  assertContains "lib-pkg/BUCK.cabal.bzl" "'-fprof-auto'" libBzl'
+  assertNotContains "exe-pkg/BUCK.cabal.bzl" "'-fprof-auto-top'" exeBzl'
+  assertNotContains "exe-pkg/BUCK.cabal.bzl" "'-fprof-auto-exported'" exeBzl'
 
 -- | @--cache=ADDRESS@ adds the cache's settings to @.buckconfig@, which are
 -- kept by later runs without the flag, and @--no-cache@ removes.
