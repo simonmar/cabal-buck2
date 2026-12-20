@@ -282,6 +282,7 @@ componentValue c =
       ++ [("boot_srcs", VDict [(m, str boot) | (m, boot) <- scBootSrcs c]) | not (null (scBootSrcs c))]
       ++ listField "test_args" (scTestArgs c)
       ++ listField "ghc_options" (scGhcOptions c)
+      ++ listField "prof_ghc_options" (scProfGhcOptions c)
       ++ listField "cpp_options" (scCppOptions c)
       ++ [("language", str lang) | Just lang <- [scLanguage c]]
       ++ listField "extensions" (scExtensions c)
