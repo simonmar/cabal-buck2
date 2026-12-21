@@ -832,8 +832,10 @@ profilingDetail project = do
   -- Without a profiling-detail setting, Cabal's defaults apply. A library
   -- gets cost centres for its exported functions, and an executable gets
   -- them for its top-level functions.
-  assertContains "lib-pkg/BUCK.cabal.bzl" "'prof_ghc_options': [\n                '-fprof-auto-exported',\n            ]" libBzl
-  assertContains "exe-pkg/BUCK.cabal.bzl" "'-fprof-auto-top'" exeBzl
+  -- Each level also turns off the other kind of cost centre, -fprof-late
+  -- here, which the buck2 toolchain's own level may have turned on.
+  assertContains "lib-pkg/BUCK.cabal.bzl" "'prof_ghc_options': [\n                '-fno-prof-late',\n                '-fprof-auto-exported',\n            ]" libBzl
+  assertContains "exe-pkg/BUCK.cabal.bzl" "'prof_ghc_options': [\n                '-fno-prof-late',\n                '-fprof-auto-top',\n            ]" exeBzl
 
   -- The test sets only profiling-detail, which applies to libraries and
   -- executables alike. cabal-install 3.18 swaps the library and executable
@@ -846,6 +848,13 @@ profilingDetail project = do
   assertContains "lib-pkg/BUCK.cabal.bzl" "'-fprof-auto'" libBzl'
   assertNotContains "exe-pkg/BUCK.cabal.bzl" "'-fprof-auto-top'" exeBzl'
   assertNotContains "exe-pkg/BUCK.cabal.bzl" "'-fprof-auto-exported'" exeBzl'
+
+  -- The level "none" turns off both kinds of cost centre. It has flags of
+  -- its own, so that it replaces the toolchain's level.
+  writeFile (projectDir project </> "cabal.project.local") "profiling-detail: none\n"
+  _ <- buck2 project []
+  libBzl'' <- readIn project ("lib-pkg" </> "BUCK.cabal.bzl")
+  assertContains "lib-pkg/BUCK.cabal.bzl" "'prof_ghc_options': [\n                '-fno-prof-auto',\n                '-fno-prof-late',\n            ]" libBzl''
 
 -- | @--cache=ADDRESS@ adds the cache's settings to @.buckconfig@, which are
 -- kept by later runs without the flag, and @--no-cache@ removes.
