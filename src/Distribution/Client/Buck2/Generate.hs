@@ -30,7 +30,6 @@ import Prelude ()
 import System.FilePath (isRelative, makeRelative, normalise, replaceExtension, (<.>), (</>))
 
 import Data.Either (fromLeft)
-import Data.List ((\\))
 import qualified Data.Map as Map
 import qualified Data.Set as Set
 
@@ -83,8 +82,6 @@ import Distribution.PackageDescription
   , targetBuildDepends
   )
 import Distribution.Simple.Compiler (ProfDetailLevel (..), compilerInfo)
-import Distribution.Simple.Flag (Flag, toFlag)
-import Distribution.Simple.Program.GHC (GhcOptions (..), GhcProfAuto (..), renderGhcOptions)
 import qualified Distribution.InstalledPackageInfo as IPI
 import qualified Distribution.Simple.PackageIndex as PackageIndex
 import Distribution.Types.ExposedModule (ExposedModule (..))
@@ -683,31 +680,32 @@ ghcProgramArgs lbi =
 -- @library-profiling-detail@ for a library). Cabal passes these only when it
 -- compiles the profiled way, and not as part of the program arguments that
 -- 'ghcProgramArgs' reads.
+--
+-- GHC has two independent settings for cost centres, @-fprof-auto*@ and
+-- @-fprof-late@. Each level's flags turn off the other one as well as
+-- turning on their own. So the level replaces any level that the buck2
+-- toolchain gives earlier on the command line, rather than adding to it.
+-- The flags assume a GHC of at least 9.4, which has @-fprof-late@.
 profilingDetailOptions :: ComponentKind -> LocalBuildInfo -> [String]
-profilingDetailOptions kind lbi = render withDetail \\ render base
+profilingDetailOptions kind lbi = case level of
+  ProfDetailNone -> ["-fno-prof-auto", "-fno-prof-late"]
+  -- Cabal's default level is different for libraries and for everything
+  -- else.
+  ProfDetailDefault
+    | isLib -> autoExported
+    | otherwise -> autoTop
+  ProfDetailExportedFunctions -> autoExported
+  ProfDetailToplevelFunctions -> autoTop
+  ProfDetailAllFunctions -> ["-fno-prof-late", "-fprof-auto"]
+  ProfDetailTopLate -> ["-fno-prof-auto", "-fprof-late"]
+  -- Cabal warns about a level it doesn't know and then ignores it, so the
+  -- toolchain's level applies.
+  ProfDetailOther _ -> []
   where
-    -- Rendering the options twice, with and without the detail level, leaves
-    -- Cabal to decide which flag the level means for this GHC. For example,
-    -- a GHC older than 9.4 has no @-fprof-late@, so Cabal uses
-    -- @-fprof-auto-top@ instead.
-    render = renderGhcOptions (compiler lbi) (hostPlatform lbi)
-    base = mempty{ghcOptProfilingMode = toFlag True}
-    withDetail = base{ghcOptProfilingAuto = profAuto level}
     isLib = kind == Library
     level = (if isLib then withProfLibDetail else withProfExeDetail) lbi
-    -- This is Cabal's own mapping, which it doesn't export. The default
-    -- level is different for libraries and for everything else.
-    profAuto :: ProfDetailLevel -> Flag GhcProfAuto
-    profAuto l = case l of
-      ProfDetailNone -> mempty
-      ProfDetailDefault
-        | isLib -> toFlag GhcProfAutoExported
-        | otherwise -> toFlag GhcProfAutoToplevel
-      ProfDetailExportedFunctions -> toFlag GhcProfAutoExported
-      ProfDetailToplevelFunctions -> toFlag GhcProfAutoToplevel
-      ProfDetailAllFunctions -> toFlag GhcProfAutoAll
-      ProfDetailTopLate -> toFlag GhcProfLate
-      ProfDetailOther _ -> mempty
+    autoExported = ["-fno-prof-late", "-fprof-auto-exported"]
+    autoTop = ["-fno-prof-late", "-fprof-auto-top"]
 
 -- | The arguments @cabal test@ would pass to this test-suite's executable
 -- for the project's @test-options:@ (\/@--test-options@), with the same
