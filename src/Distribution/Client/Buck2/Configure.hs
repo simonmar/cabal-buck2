@@ -14,6 +14,7 @@
 module Distribution.Client.Buck2.Configure
   ( configureFlags
   , configureProject
+  , targetUnits
   , customPackages
   , ConfiguredComponent (..)
   , ConfiguredComponents
@@ -36,7 +37,14 @@ import System.IO (readFile')
 
 import Distribution.Client.CmdBuild (BuildFlags (buildOnlyConfigure), defaultBuildFlags)
 import qualified Distribution.Client.CmdBuild as CmdBuild
+import Distribution.Client.CmdErrorMessages (reportTargetProblems)
 import Distribution.Client.NixStyleOptions (NixStyleFlags (..))
+import Distribution.Client.ProjectOrchestration
+  ( ProjectBaseContext (..)
+  , TargetSelector
+  , resolveTargetsFromSolver
+  )
+import Distribution.Client.ProjectPlanning (rebuildInstallPlan)
 import Distribution.Client.Setup (ConfigExFlags (configExConstraints), GlobalFlags)
 import Distribution.Client.Targets (UserConstraint (..), UserConstraintScope (..))
 import Distribution.Solver.Types.ConstraintSource (ConstraintSource (ConstraintSourceUnknown))
@@ -165,6 +173,27 @@ configureProject :: Verbosity -> NixStyleFlags a -> [String] -> GlobalFlags -> I
 configureProject verbosity flags targetStrings globalFlags = do
   notice verbosity "cabal buck2: building dependencies and configuring packages"
   CmdBuild.buildAction flags{extraFlags = defaultBuildFlags{buildOnlyConfigure = toFlag True}} targetStrings globalFlags
+
+-- | The units that the given targets are in, which are the units that
+-- @cabal target@ would find. A test-suite or a benchmark is among the
+-- targets only if it is enabled, which @plan.json@ doesn't say. The units
+-- that the targets depend on are not included.
+--
+-- The project context must come from the flags that 'configureProject' was
+-- given. This then uses the plan that cabal saved when it configured the
+-- project, and doesn't run the solver again.
+targetUnits :: Verbosity -> ProjectBaseContext -> [TargetSelector] -> IO (Set UnitId)
+targetUnits verbosity baseCtx selectors = do
+  (plan, _, _, _, _) <-
+    rebuildInstallPlan
+      verbosity
+      (distDirLayout baseCtx)
+      (cabalDirLayout baseCtx)
+      (projectConfig baseCtx)
+      (localPackages baseCtx)
+      Nothing
+  either (reportTargetProblems verbosity "build") (return . Map.keysSet) $
+    resolveTargetsFromSolver CmdBuild.selectPackageTargets CmdBuild.selectComponentTarget plan Nothing selectors
 
 -- | The packages of the given units that have @build-type: Custom@.
 customPackages :: [Unit] -> Set PackageId

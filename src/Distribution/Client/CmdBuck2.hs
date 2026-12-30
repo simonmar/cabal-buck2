@@ -71,6 +71,7 @@ import Distribution.Client.Buck2.Configure
   , configureProject
   , customPackages
   , readConfiguredPackages
+  , targetUnits
   )
 import Distribution.Client.Buck2.Flags (Buck2Flags (buck2CustomSetup), buck2FlagOptions, defaultBuck2Flags, dependencyMode)
 import Distribution.Client.Buck2.LocalPackages
@@ -82,7 +83,7 @@ import Distribution.Client.Buck2.LocalPackages
   , localToolTargets
   , wantedBuildTools
   )
-import Distribution.Client.Buck2.Plan (readPlan, readPlanUnits)
+import Distribution.Client.Buck2.Plan (readPlan)
 import Distribution.Client.Buck2.Prebuilt (generatePrebuilt)
 import Distribution.Client.Buck2.Setup
   ( ensureBuck2Dir
@@ -134,7 +135,7 @@ buck2Action flags0 extraArgs globalFlags = do
   cache <- either (die' verbosity) return (cacheSetting (extraFlags flags))
 
   withContextAndSelectors verbosity RejectNoTargets Nothing flags targetStrings globalFlags BuildCommand $
-    \targetCtx ctx _ -> do
+    \targetCtx ctx targetSelectors -> do
       baseCtx <- case targetCtx of
         ProjectContext -> return ctx
         GlobalContext -> return ctx
@@ -148,8 +149,8 @@ buck2Action flags0 extraArgs globalFlags = do
 
       configureProject verbosity flags targetStrings globalFlags
       plan <- readPlan verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan.json")
-      planUnits <- readPlanUnits verbosity (distProjectCacheFile (distDirLayout baseCtx) "plan-targets.json")
-      let built = builtLocalUnits mode planUnits plan
+      targets <- targetUnits verbosity baseCtx targetSelectors
+      let built = builtLocalUnits mode targets plan
           customSetups = if customSetup then customPackages built else mempty
       (descriptions, configured) <- readConfiguredPackages verbosity plan customSetups built
 

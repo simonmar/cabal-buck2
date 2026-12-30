@@ -54,21 +54,20 @@ isBuiltLocally :: DependencyMode -> Unit -> Bool
 isBuiltLocally DependenciesFromSource unit = isJust (unitStyle unit)
 isBuiltLocally DependenciesFromStore unit = unitStyle unit `elem` [Just Local, Just Inplace]
 
--- | The units that buck2 builds from source, out of those that were
--- configured: those that 'isBuiltLocally' says it does, that the project's
--- packages need to be built or to be built with. A package that is only a
+-- | The units that buck2 builds from source. These are the units that
+-- 'isBuiltLocally' accepts, out of the targets and everything that the
+-- targets need to be built or to be built with. A package that is only a
 -- dependency of a package's @Setup.hs@ (@setup-depends@) is not needed, as
 -- nothing here runs a @Setup.hs@.
 builtLocalUnits :: DependencyMode -> Set UnitId -> Plan -> [Unit]
-builtLocalUnits mode configured plan =
+builtLocalUnits mode targets plan =
   [ unit
   | unit <- planUnits plan
-  , unitId unit `Set.member` configured
   , isBuiltLocally mode unit
   , unitId unit `Set.member` needed
   ]
   where
-    needed = closure Set.empty [unitId unit | unit <- planUnits plan, unitStyle unit == Just Local]
+    needed = closure Set.empty (Set.toList targets)
     closure seen [] = seen
     closure seen (uid : rest)
       | uid `Set.member` seen = closure seen rest
